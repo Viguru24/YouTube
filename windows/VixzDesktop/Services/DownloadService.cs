@@ -16,6 +16,7 @@ namespace VixzDesktop.Services
 {
     public class DownloadService
     {
+        private const string YtDlpJsArgs = "--js-runtimes node --remote-components ejs:github";
         private static readonly YoutubeClient _explodeClient = new YoutubeClient();
         private static readonly HttpClient _httpClient = new HttpClient(new HttpClientHandler
         {
@@ -99,7 +100,7 @@ namespace VixzDesktop.Services
                 sb.AppendLine($"{domain}\t{initialDot}\t{path}\t{secure}\t{expires}\t{c.Name}\t{c.Value}");
             }
 
-            File.WriteAllText(tempFile, sb.ToString(), System.Text.Encoding.UTF8);
+            File.WriteAllText(tempFile, sb.ToString(), new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
             return tempFile;
         }
 
@@ -131,7 +132,7 @@ namespace VixzDesktop.Services
             }));
         }
 
-        public static async Task<string> DownloadVideoAsync(string videoInput, string title, IProgress<double>? progress = null, string? cookiesFilePath = null)
+        public static async Task<string> DownloadVideoAsync(string videoInput, string title, IProgress<double>? progress = null, string? cookiesFilePath = null, string? channelTitle = null)
         {
             var videoId = ExtractVideoId(videoInput);
             if (string.IsNullOrWhiteSpace(videoId))
@@ -151,7 +152,7 @@ namespace VixzDesktop.Services
             // Strategy 1: High-Speed yt-dlp Python / Native Engine (Primary)
             try
             {
-                var ytdlpPath = await TryDownloadWithYtDlpAsync(videoId, downloadsFolder, progress, cookiesFilePath);
+                var ytdlpPath = await TryDownloadWithYtDlpAsync(videoId, title, downloadsFolder, progress, cookiesFilePath, channelTitle);
                 if (!string.IsNullOrWhiteSpace(ytdlpPath) && File.Exists(ytdlpPath))
                 {
                     progress?.Report(1.0);
@@ -171,7 +172,7 @@ namespace VixzDesktop.Services
             // Strategy 2: YoutubeExplode Stream Manifest Engine (Fallback)
             try
             {
-                var explodePath = await TryDownloadWithYoutubeExplodeAsync(videoId, title, downloadsFolder, progress);
+                var explodePath = await TryDownloadWithYoutubeExplodeAsync(videoId, title, downloadsFolder, progress, channelTitle);
                 if (!string.IsNullOrWhiteSpace(explodePath) && File.Exists(explodePath))
                 {
                     progress?.Report(1.0);
@@ -187,7 +188,7 @@ namespace VixzDesktop.Services
             // Strategy 3: Direct Innertube HTTP Range Engine (Fallback)
             try
             {
-                var innertubePath = await TryDownloadWithInnertubeAsync(videoId, title, downloadsFolder, progress);
+                var innertubePath = await TryDownloadWithInnertubeAsync(videoId, title, downloadsFolder, progress, channelTitle);
                 if (!string.IsNullOrWhiteSpace(innertubePath) && File.Exists(innertubePath))
                 {
                     progress?.Report(1.0);
@@ -203,7 +204,73 @@ namespace VixzDesktop.Services
             throw new Exception($"All download engines failed for video '{videoId}'. Last error: {lastError?.Message}", lastError);
         }
 
-        public static async Task<string> DownloadAudioAsync(string videoInput, string title, IProgress<double>? progress = null, string? cookiesFilePath = null)
+        private static bool IsRecognizedMediaFilePath(string line, string downloadsFolder)
+        {
+            if (File.Exists(line)) return true;
+            if (!line.Contains(downloadsFolder, StringComparison.OrdinalIgnoreCase)) return false;
+            var ext = Path.GetExtension(line);
+            return ext.Equals(".mp4", StringComparison.OrdinalIgnoreCase)
+                || ext.Equals(".mkv", StringComparison.OrdinalIgnoreCase)
+                || ext.Equals(".webm", StringComparison.OrdinalIgnoreCase)
+                || ext.Equals(".mp3", StringComparison.OrdinalIgnoreCase)
+                || ext.Equals(".m4a", StringComparison.OrdinalIgnoreCase)
+                || ext.Equals(".opus", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static string RenameToCleanMediaFile(string sourcePath, string downloadsFolder, string? metaJson, string? fallbackTitle, string? fallbackChannel)
+        {
+            string? metaArtist = null;
+            string? metaCreator = null;
+            string? metaTrack = null;
+            string? metaAlbum = null;
+            string? metaChannel = null;
+            string? metaUploader = null;
+            string? metaTitle = null;
+
+            if (!string.IsNullOrWhiteSpace(metaJson))
+            {
+                try
+                {
+                    var obj = Newtonsoft.Json.Linq.JObject.Parse(metaJson);
+                    metaArtist = obj["artist"]?.ToString();
+                    metaCreator = obj["creator"]?.ToString();
+                    metaTrack = obj["track"]?.ToString();
+                    metaAlbum = obj["album"]?.ToString();
+                    metaChannel = obj["channel"]?.ToString();
+                    metaUploader = obj["uploader"]?.ToString();
+                    metaTitle = obj["title"]?.ToString();
+                }
+                catch { }
+            }
+
+            var cleanBase = MediaFilenameHelper.BuildCleanMediaBaseName(
+                title: !string.IsNullOrWhiteSpace(metaTitle) ? metaTitle : fallbackTitle,
+                artist: !string.IsNullOrWhiteSpace(metaArtist) ? metaArtist : metaCreator,
+                track: metaTrack,
+                album: metaAlbum,
+                channelTitle: !string.IsNullOrWhiteSpace(metaChannel) ? metaChannel : (!string.IsNullOrWhiteSpace(metaUploader) ? metaUploader : fallbackChannel),
+                fallback: "Media");
+
+            var ext = Path.GetExtension(sourcePath);
+            var destPath = MediaFilenameHelper.GetUniqueFilePath(downloadsFolder, cleanBase, ext, sourcePath);
+
+            try
+            {
+                if (!string.Equals(Path.GetFullPath(sourcePath), Path.GetFullPath(destPath), StringComparison.OrdinalIgnoreCase))
+                {
+                    File.Move(sourcePath, destPath);
+                    return destPath;
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"[DownloadService] Rename failed ({sourcePath} -> {destPath}): {ex.Message}");
+            }
+
+            return sourcePath;
+        }
+
+        public static async Task<string> DownloadAudioAsync(string videoInput, string title, IProgress<double>? progress = null, string? cookiesFilePath = null, string? channelTitle = null)
         {
             var videoId = ExtractVideoId(videoInput);
             if (string.IsNullOrWhiteSpace(videoId))
@@ -223,80 +290,20 @@ namespace VixzDesktop.Services
             // Strategy 1: High-Speed yt-dlp Audio Extraction (HQ MP3 / M4A)
             try
             {
-                var cookiesArg = (!string.IsNullOrWhiteSpace(cookiesFilePath) && File.Exists(cookiesFilePath))
-                    ? $"--cookies \"{cookiesFilePath}\" "
-                    : "";
+                var ytdlpAudioPath = await RunYtDlpWithCookieFallbackAsync(
+                    videoId,
+                    title,
+                    downloadsFolder,
+                    "-x --audio-format mp3 --audio-quality 0",
+                    new[] { ".mp3", ".m4a", ".opus" },
+                    progress,
+                    cookiesFilePath,
+                    channelTitle);
 
-                var startInfo = new ProcessStartInfo
-                {
-                    FileName = "python",
-                    Arguments = $"-m yt_dlp {cookiesArg}-x --audio-format mp3 --audio-quality 0 --no-playlist --newline --progress-template \"PROGRESS:%(progress._percent_str)s\" -P \"{downloadsFolder}\" \"https://www.youtube.com/watch?v={videoId}\" --print \"after_move:filepath\"",
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    UseShellExecute = false,
-                    CreateNoWindow = true
-                };
-
-                using var process = new Process { StartInfo = startInfo };
-                string? resultingFilePath = null;
-
-                process.OutputDataReceived += (s, e) =>
-                {
-                    if (string.IsNullOrWhiteSpace(e.Data)) return;
-                    var line = e.Data.Trim();
-
-                    if (line.StartsWith("PROGRESS:"))
-                    {
-                        var pStr = line.Substring(9).Replace("%", "").Trim();
-                        if (double.TryParse(pStr, NumberStyles.Any, CultureInfo.InvariantCulture, out var percent))
-                        {
-                            progress?.Report(Math.Clamp(percent / 100.0, 0.0, 0.99));
-                        }
-                    }
-                    else if (File.Exists(line) || (line.Contains(downloadsFolder, StringComparison.OrdinalIgnoreCase) && (line.EndsWith(".mp3", StringComparison.OrdinalIgnoreCase) || line.EndsWith(".m4a", StringComparison.OrdinalIgnoreCase))))
-                    {
-                        resultingFilePath = line;
-                    }
-                };
-
-                var errorOutput = new System.Text.StringBuilder();
-                process.ErrorDataReceived += (s, e) =>
-                {
-                    if (!string.IsNullOrWhiteSpace(e.Data))
-                    {
-                        errorOutput.AppendLine(e.Data);
-                    }
-                };
-
-                process.Start();
-                process.BeginOutputReadLine();
-                process.BeginErrorReadLine();
-                await process.WaitForExitAsync();
-
-                if (!string.IsNullOrWhiteSpace(resultingFilePath) && File.Exists(resultingFilePath))
+                if (!string.IsNullOrWhiteSpace(ytdlpAudioPath) && File.Exists(ytdlpAudioPath))
                 {
                     progress?.Report(1.0);
-                    return resultingFilePath;
-                }
-
-                var candidates = Directory.GetFiles(downloadsFolder, $"*{videoId}*.mp3")
-                    .Concat(Directory.GetFiles(downloadsFolder, $"*{videoId}*.m4a")).ToArray();
-                if (candidates.Length > 0)
-                {
-                    var found = candidates.OrderByDescending(File.GetLastWriteTime).First();
-                    progress?.Report(1.0);
-                    return found;
-                }
-
-                if (process.ExitCode != 0)
-                {
-                    var err = errorOutput.ToString();
-                    if (err.Contains("DRM protected", StringComparison.OrdinalIgnoreCase) ||
-                        err.Contains("Widevine", StringComparison.OrdinalIgnoreCase))
-                    {
-                        throw new InvalidOperationException("DRM_PROTECTED_CONTENT");
-                    }
-                    throw new Exception($"yt-dlp process exited with code {process.ExitCode}: {err}");
+                    return ytdlpAudioPath;
                 }
             }
             catch (Exception ex)
@@ -318,16 +325,11 @@ namespace VixzDesktop.Services
 
                 if (audioStreamInfo != null)
                 {
-                    var decodedTitle = WebUtility.HtmlDecode(title ?? "");
-                    var invalidChars = Path.GetInvalidFileNameChars();
-                    var cleanTitle = new string(decodedTitle.Where(c => !invalidChars.Contains(c)).ToArray()).Trim('.', ' ');
-                    if (string.IsNullOrWhiteSpace(cleanTitle)) cleanTitle = $"Audio_{videoId}";
-                    if (cleanTitle.Length > 60) cleanTitle = cleanTitle.Substring(0, 60).Trim('.', ' ');
-
                     var ext = audioStreamInfo.Container.Name.ToLowerInvariant();
                     if (string.IsNullOrWhiteSpace(ext)) ext = "m4a";
 
-                    var filePath = Path.Combine(downloadsFolder, $"{cleanTitle}_{videoId}.{ext}");
+                    var cleanBase = MediaFilenameHelper.BuildCleanMediaBaseName(title, channelTitle: channelTitle, fallback: "Audio");
+                    var filePath = MediaFilenameHelper.GetUniqueFilePath(downloadsFolder, cleanBase, "." + ext);
                     await _explodeClient.Videos.Streams.DownloadAsync(audioStreamInfo, filePath, progress);
                     progress?.Report(1.0);
                     return filePath;
@@ -342,7 +344,55 @@ namespace VixzDesktop.Services
             throw new Exception($"Audio download failed for video '{videoId}'. Last error: {lastError?.Message}", lastError);
         }
 
-        private static async Task<string?> TryDownloadWithYtDlpAsync(string videoId, string downloadsFolder, IProgress<double>? progress, string? cookiesFilePath = null)
+        private static async Task<string?> TryDownloadWithYtDlpAsync(string videoId, string title, string downloadsFolder, IProgress<double>? progress, string? cookiesFilePath = null, string? channelTitle = null)
+        {
+            return await RunYtDlpWithCookieFallbackAsync(
+                videoId,
+                title,
+                downloadsFolder,
+                "-f \"bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/best\"",
+                new[] { ".mp4", ".mkv", ".webm" },
+                progress,
+                cookiesFilePath,
+                channelTitle);
+        }
+
+        private static async Task<string?> RunYtDlpWithCookieFallbackAsync(
+            string videoId,
+            string title,
+            string downloadsFolder,
+            string formatArgs,
+            string[] fallbackExtensions,
+            IProgress<double>? progress,
+            string? cookiesFilePath,
+            string? channelTitle)
+        {
+            var hasCookies = !string.IsNullOrWhiteSpace(cookiesFilePath) && File.Exists(cookiesFilePath);
+            try
+            {
+                var result = await RunYtDlpMediaOnceAsync(videoId, title, downloadsFolder, formatArgs, fallbackExtensions, progress, hasCookies ? cookiesFilePath : null, channelTitle);
+                if (!string.IsNullOrWhiteSpace(result) || !hasCookies)
+                {
+                    return result;
+                }
+            }
+            catch (Exception ex) when (hasCookies && !ex.Message.Contains("DRM_PROTECTED_CONTENT") && !ex.Message.Contains("DRM protected", StringComparison.OrdinalIgnoreCase))
+            {
+                Debug.WriteLine($"[DownloadService] yt-dlp attempt with cookies failed ({ex.Message}); retrying without cookies...");
+            }
+
+            return await RunYtDlpMediaOnceAsync(videoId, title, downloadsFolder, formatArgs, fallbackExtensions, progress, null, channelTitle);
+        }
+
+        private static async Task<string?> RunYtDlpMediaOnceAsync(
+            string videoId,
+            string title,
+            string downloadsFolder,
+            string formatArgs,
+            string[] fallbackExtensions,
+            IProgress<double>? progress,
+            string? cookiesFilePath,
+            string? channelTitle)
         {
             var cookiesArg = (!string.IsNullOrWhiteSpace(cookiesFilePath) && File.Exists(cookiesFilePath))
                 ? $"--cookies \"{cookiesFilePath}\" "
@@ -351,7 +401,7 @@ namespace VixzDesktop.Services
             var startInfo = new ProcessStartInfo
             {
                 FileName = "python",
-                Arguments = $"-m yt_dlp {cookiesArg}-f \"bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/best\" --no-playlist --newline --progress-template \"PROGRESS:%(progress._percent_str)s\" -P \"{downloadsFolder}\" \"https://www.youtube.com/watch?v={videoId}\" --print \"after_move:filepath\"",
+                Arguments = $"-m yt_dlp {YtDlpJsArgs} {cookiesArg}{formatArgs} --no-playlist --newline --progress-template \"PROGRESS:%(progress._percent_str)s\" -o \"dl_%(id)s.%(ext)s\" --no-simulate --print \"pre_process:META:%(.{{artist,track,album,creator,channel,uploader,title}})j\" --print \"after_move:filepath\" -P \"{downloadsFolder}\" \"https://www.youtube.com/watch?v={videoId}\"",
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 UseShellExecute = false,
@@ -360,6 +410,7 @@ namespace VixzDesktop.Services
 
             using var process = new Process { StartInfo = startInfo };
             string? resultingFilePath = null;
+            string? metaJson = null;
             var errorOutput = new System.Text.StringBuilder();
 
             process.OutputDataReceived += (s, e) =>
@@ -375,7 +426,11 @@ namespace VixzDesktop.Services
                         progress?.Report(Math.Clamp(percent / 100.0, 0.0, 0.99));
                     }
                 }
-                else if (File.Exists(line) || (line.Contains(downloadsFolder, StringComparison.OrdinalIgnoreCase) && line.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase)))
+                else if (line.StartsWith("META:"))
+                {
+                    metaJson = line.Substring(5);
+                }
+                else if (IsRecognizedMediaFilePath(line, downloadsFolder))
                 {
                     resultingFilePath = line;
                 }
@@ -395,6 +450,23 @@ namespace VixzDesktop.Services
 
             await process.WaitForExitAsync();
 
+            if (string.IsNullOrWhiteSpace(resultingFilePath) || !File.Exists(resultingFilePath))
+            {
+                IEnumerable<string> candidates = Directory.GetFiles(downloadsFolder, $"dl_{videoId}.*");
+                foreach (var ext in fallbackExtensions)
+                {
+                    candidates = candidates.Concat(Directory.GetFiles(downloadsFolder, $"*{videoId}*{ext}"));
+                }
+
+                var filtered = candidates
+                    .Where(f => !f.EndsWith(".part", StringComparison.OrdinalIgnoreCase) && !f.EndsWith(".ytdl", StringComparison.OrdinalIgnoreCase))
+                    .ToArray();
+                if (filtered.Length > 0)
+                {
+                    resultingFilePath = filtered.OrderByDescending(File.GetLastWriteTime).First();
+                }
+            }
+
             if (process.ExitCode != 0 && string.IsNullOrWhiteSpace(resultingFilePath))
             {
                 var err = errorOutput.ToString();
@@ -406,20 +478,15 @@ namespace VixzDesktop.Services
                 throw new Exception($"yt-dlp process exited with code {process.ExitCode}: {err}");
             }
 
-            // If path wasn't captured from stdout, look for newly created matching MP4 in downloads folder
-            if (string.IsNullOrWhiteSpace(resultingFilePath) || !File.Exists(resultingFilePath))
+            if (!string.IsNullOrWhiteSpace(resultingFilePath) && File.Exists(resultingFilePath))
             {
-                var candidates = Directory.GetFiles(downloadsFolder, $"*{videoId}*.mp4");
-                if (candidates.Length > 0)
-                {
-                    resultingFilePath = candidates.OrderByDescending(File.GetLastWriteTime).First();
-                }
+                resultingFilePath = RenameToCleanMediaFile(resultingFilePath, downloadsFolder, metaJson, title, channelTitle);
             }
 
             return resultingFilePath;
         }
 
-        private static async Task<string?> TryDownloadWithYoutubeExplodeAsync(string videoId, string title, string downloadsFolder, IProgress<double>? progress)
+        private static async Task<string?> TryDownloadWithYoutubeExplodeAsync(string videoId, string title, string downloadsFolder, IProgress<double>? progress, string? channelTitle = null)
         {
             var manifest = await _explodeClient.Videos.Streams.GetManifestAsync(videoId);
 
@@ -432,30 +499,20 @@ namespace VixzDesktop.Services
 
             if (streamInfo == null) return null;
 
-            var decodedTitle = WebUtility.HtmlDecode(title ?? "");
-            var invalidChars = Path.GetInvalidFileNameChars();
-            var cleanTitle = new string(decodedTitle.Where(c => !invalidChars.Contains(c)).ToArray()).Trim('.', ' ');
-            if (string.IsNullOrWhiteSpace(cleanTitle)) cleanTitle = $"Video_{videoId}";
-            if (cleanTitle.Length > 60) cleanTitle = cleanTitle.Substring(0, 60).Trim('.', ' ');
-
             var ext = streamInfo.Container.Name.ToLowerInvariant();
             if (string.IsNullOrWhiteSpace(ext)) ext = "mp4";
 
-            var filePath = Path.Combine(downloadsFolder, $"{cleanTitle}_{videoId}.{ext}");
+            var cleanBase = MediaFilenameHelper.BuildCleanMediaBaseName(title, channelTitle: channelTitle, fallback: "Video");
+            var filePath = MediaFilenameHelper.GetUniqueFilePath(downloadsFolder, cleanBase, "." + ext);
 
             await _explodeClient.Videos.Streams.DownloadAsync(streamInfo, filePath, progress);
             return filePath;
         }
 
-        private static async Task<string?> TryDownloadWithInnertubeAsync(string videoId, string title, string downloadsFolder, IProgress<double>? progress)
+        private static async Task<string?> TryDownloadWithInnertubeAsync(string videoId, string title, string downloadsFolder, IProgress<double>? progress, string? channelTitle = null)
         {
-            var decodedTitle = WebUtility.HtmlDecode(title ?? "");
-            var invalidChars = Path.GetInvalidFileNameChars();
-            var cleanTitle = new string(decodedTitle.Where(c => !invalidChars.Contains(c)).ToArray()).Trim('.', ' ');
-            if (string.IsNullOrWhiteSpace(cleanTitle)) cleanTitle = $"Video_{videoId}";
-            if (cleanTitle.Length > 60) cleanTitle = cleanTitle.Substring(0, 60).Trim('.', ' ');
-
-            var filePath = Path.Combine(downloadsFolder, $"{cleanTitle}_{videoId}.mp4");
+            var cleanBase = MediaFilenameHelper.BuildCleanMediaBaseName(title, channelTitle: channelTitle, fallback: "Video");
+            var filePath = MediaFilenameHelper.GetUniqueFilePath(downloadsFolder, cleanBase, ".mp4");
 
             // Query Invidious API instance for direct fallback stream URL
             var invidiousInstances = new[]

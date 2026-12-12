@@ -106,9 +106,7 @@ namespace VixzDesktop
 
             FeedView.Visibility = Visibility.Collapsed;
             PlayerView.Visibility = Visibility.Visible;
-            AnimateBottomBar(1.0);
-            _bottomBarHideTimer?.Stop();
-            _bottomBarHideTimer?.Start();
+            SetPlayerPausedState(false);
 
             ShowToast("🛡️ Restriction bypassed: Playing stream");
 
@@ -217,9 +215,7 @@ namespace VixzDesktop
             FeedView.Visibility = Visibility.Collapsed;
             PlayerView.Visibility = Visibility.Visible;
             UpdateAmbientGlowFromVideo(video);
-            AnimateBottomBar(1.0);
-            _bottomBarHideTimer?.Stop();
-            _bottomBarHideTimer?.Start();
+            SetPlayerPausedState(false);
 
             if (VideoWebView.CoreWebView2 == null)
             {
@@ -234,12 +230,13 @@ namespace VixzDesktop
             var savedPos = resumePos ?? StorageService.GetPlaybackPosition(video.Id);
 
             // Reset player timeline & scrubber
-            _currentVideoDuration = video.Duration?.TotalSeconds ?? 0;
+            _currentVideoDuration = video.Duration?.TotalSeconds ?? ParseDurationTextSeconds(video.DurationText);
             _currentVideoPosition = savedPos;
+            _seekIgnoreUntilUtc = DateTime.MinValue;
             if (PlayerDurationText != null) PlayerDurationText.Text = _currentVideoDuration > 0 ? FormatSeconds(_currentVideoDuration) : "0:00";
             if (PlayerCurrentTimeText != null) PlayerCurrentTimeText.Text = FormatSeconds(savedPos);
-            if (PlayerProgressBar != null) PlayerProgressBar.Value = _currentVideoDuration > 0 ? (savedPos / _currentVideoDuration) * 100 : 0;
-            if (PlayerScrubberSlider != null) PlayerScrubberSlider.Value = PlayerProgressBar?.Value ?? 0;
+            UpdateScrubberVisual(_currentVideoDuration > 0 ? (savedPos / _currentVideoDuration) * 100.0 : 0.0);
+            _ = RefreshDownloadLibraryIndicatorAsync(video);
 
             // Reset Binge mode overlay
             _isBingeCardDismissedForCurrentVideo = false;
@@ -340,6 +337,11 @@ namespace VixzDesktop
             StartSponsorBlockMonitor();
         }
 
+        private async void PlayPauseBtn_Click(object sender, RoutedEventArgs e)
+        {
+            await VideoWebView.ExecuteScriptAsync("togglePlay();");
+        }
+
         private async void SeekMinus10_Click(object sender, RoutedEventArgs e)
         {
             await VideoWebView.ExecuteScriptAsync("seek(-10);");
@@ -383,7 +385,7 @@ namespace VixzDesktop
             {
                 var timeStr = await VideoWebView.ExecuteScriptAsync("getCurrentTime()");
                 double.TryParse(timeStr, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out curSec);
-                await VideoWebView.ExecuteScriptAsync("document.querySelectorAll('video, audio').forEach(m => { m.pause(); m.muted = true; }); if (window.player && typeof window.player.pauseVideo === 'function') window.player.pauseVideo();");
+                await VideoWebView.ExecuteScriptAsync("if (typeof pauseVideo === 'function') pauseVideo(); document.querySelectorAll('video, audio').forEach(m => { m.pause(); m.muted = true; }); if (window.player && typeof window.player.pauseVideo === 'function') window.player.pauseVideo();");
             }
             catch { }
 
@@ -393,7 +395,7 @@ namespace VixzDesktop
                 VideoWebView.CoreWebView2.IsMuted = true;
             }
 
-            _popOutWindow?.Close();
+            _popOutWindow?.ForceCloseWithoutDocking();
             _popOutWindow = new PopOutPlayerWindow(this, _currentVideo, curSec);
 
             var workArea = SystemParameters.WorkArea;
@@ -408,6 +410,16 @@ namespace VixzDesktop
         public void ReturnFromPopOut(VideoItem video, double positionSeconds)
         {
             _popOutWindow = null;
+            if (WindowState == WindowState.Minimized)
+            {
+                WindowState = WindowState.Normal;
+            }
+            Show();
+            Activate();
+            Topmost = true;
+            Topmost = _isAlwaysOnTop;
+            Focus();
+
             if (VideoWebView.CoreWebView2 != null)
             {
                 VideoWebView.CoreWebView2.IsMuted = false;
@@ -797,27 +809,66 @@ namespace VixzDesktop
         private double _currentVideoDuration = 0;
         private double _currentVideoPosition = 0;
         private bool _isUserScrubbing = false;
+        private DateTime _seekIgnoreUntilUtc = DateTime.MinValue;
+        private string _lastHoverTimeText = "";
+
+        private static double ParseDurationTextSeconds(string? text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return 0;
+            var parts = text.Trim().Split(':');
+            if (parts.Length == 2 &&
+                int.TryParse(parts[0], out int mins) &&
+                int.TryParse(parts[1], out int secs))
+            {
+                return Math.Max(0, mins * 60 + secs);
+            }
+            if (parts.Length == 3 &&
+                int.TryParse(parts[0], out int hrs) &&
+                int.TryParse(parts[1], out int m2) &&
+                int.TryParse(parts[2], out int s2))
+            {
+                return Math.Max(0, hrs * 3600 + m2 * 60 + s2);
+            }
+            return 0;
+        }
+
+        private void UpdateScrubberVisual(double pct)
+        {
+            pct = Math.Clamp(pct, 0.0, 100.0);
+            if (PlayerProgressBar != null) PlayerProgressBar.Value = pct;
+            if (ScrubberThumb != null && ScrubberTrackGrid != null && ScrubberTrackGrid.ActualWidth > 0)
+            {
+                var x = (pct / 100.0) * ScrubberTrackGrid.ActualWidth - (ScrubberThumb.Width / 2.0);
+                Canvas.SetLeft(ScrubberThumb, x);
+            }
+        }
 
         public void UpdateVideoDuration(double duration)
         {
             if (duration <= 0) return;
             _currentVideoDuration = duration;
             if (PlayerDurationText != null) PlayerDurationText.Text = FormatSeconds(duration);
+            if (!_isUserScrubbing && _currentVideoPosition > 0)
+            {
+                UpdateScrubberVisual((_currentVideoPosition / duration) * 100.0);
+            }
             RenderSponsorBlockSegments(SponsorBlockCanvas?.ActualWidth ?? 0);
             RenderChapterTicks(ChapterTicksCanvas?.ActualWidth ?? 0);
         }
 
         public void UpdatePlaybackTimeline(double position)
         {
+            if (DateTime.UtcNow < _seekIgnoreUntilUtc && Math.Abs(position - _currentVideoPosition) > 2.5)
+            {
+                return;
+            }
             _currentVideoPosition = position;
             if (!_isUserScrubbing)
             {
                 if (PlayerCurrentTimeText != null) PlayerCurrentTimeText.Text = FormatSeconds(position);
                 if (_currentVideoDuration > 0)
                 {
-                    var pct = Math.Clamp((position / _currentVideoDuration) * 100, 0, 100);
-                    if (PlayerProgressBar != null) PlayerProgressBar.Value = pct;
-                    if (PlayerScrubberSlider != null) PlayerScrubberSlider.Value = pct;
+                    UpdateScrubberVisual((position / _currentVideoDuration) * 100.0);
                 }
             }
             SyncActiveTranscriptCue(position);
@@ -834,6 +885,7 @@ namespace VixzDesktop
         {
             RenderSponsorBlockSegments(e.NewSize.Width);
             RenderChapterTicks(e.NewSize.Width);
+            UpdateScrubberVisual(PlayerProgressBar?.Value ?? 0.0);
         }
 
         private void RenderSponsorBlockSegments(double totalWidth)
@@ -880,44 +932,99 @@ namespace VixzDesktop
             ChapterTicksCanvas.Children.Clear();
         }
 
-        private void PlayerScrubber_PreviewMouseDown(object sender, MouseButtonEventArgs e)
+        private double GetScrubberFraction(MouseEventArgs e)
+        {
+            if (ScrubberTrackGrid == null || ScrubberTrackGrid.ActualWidth <= 0) return 0.0;
+            return Math.Clamp(e.GetPosition(ScrubberTrackGrid).X / ScrubberTrackGrid.ActualWidth, 0.0, 1.0);
+        }
+
+        private void ScrubberTrack_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
         {
             _isUserScrubbing = true;
+            ScrubberTrackGrid?.CaptureMouse();
+            var frac = GetScrubberFraction(e);
+            UpdateScrubberVisual(frac * 100.0);
+            if (_currentVideoDuration > 0 && PlayerCurrentTimeText != null)
+            {
+                PlayerCurrentTimeText.Text = FormatSeconds(frac * _currentVideoDuration);
+            }
+            e.Handled = true;
         }
 
-        private void PlayerScrubber_PreviewMouseUp(object sender, MouseButtonEventArgs e)
+        private void ScrubberTrack_MouseMove(object sender, MouseEventArgs e)
+        {
+            var frac = GetScrubberFraction(e);
+            if (_currentVideoDuration > 0 && ScrubberTrackGrid != null)
+            {
+                var hoverText = FormatSeconds(frac * _currentVideoDuration);
+                if (!string.Equals(hoverText, _lastHoverTimeText, StringComparison.Ordinal))
+                {
+                    _lastHoverTimeText = hoverText;
+                    ScrubberTrackGrid.ToolTip = hoverText;
+                }
+            }
+
+            if (_isUserScrubbing && e.LeftButton == MouseButtonState.Pressed)
+            {
+                UpdateScrubberVisual(frac * 100.0);
+                if (_currentVideoDuration > 0 && PlayerCurrentTimeText != null)
+                {
+                    PlayerCurrentTimeText.Text = FormatSeconds(frac * _currentVideoDuration);
+                }
+            }
+        }
+
+        private void ScrubberTrack_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+        {
+            if (!_isUserScrubbing) return;
+            var frac = GetScrubberFraction(e);
+            _isUserScrubbing = false;
+            if (ScrubberTrackGrid?.IsMouseCaptured == true)
+            {
+                ScrubberTrackGrid.ReleaseMouseCapture();
+            }
+            UpdateScrubberVisual(frac * 100.0);
+            e.Handled = true;
+            _ = SeekToFractionAsync(frac);
+        }
+
+        private void ScrubberTrack_LostMouseCapture(object sender, MouseEventArgs e)
         {
             _isUserScrubbing = false;
-            if (_currentVideoDuration > 0 && PlayerScrubberSlider != null)
-            {
-                var targetSec = (PlayerScrubberSlider.Value / 100.0) * _currentVideoDuration;
-                _ = SeekToSecondsAsync(targetSec);
-            }
         }
 
-        private void PlayerScrubber_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+        private async Task SeekToFractionAsync(double frac)
         {
-            if (_isUserScrubbing && _currentVideoDuration > 0)
+            if (_currentVideoDuration <= 0 && VideoWebView != null)
             {
-                var targetSec = (e.NewValue / 100.0) * _currentVideoDuration;
-                if (PlayerCurrentTimeText != null) PlayerCurrentTimeText.Text = FormatSeconds(targetSec);
-                if (PlayerProgressBar != null) PlayerProgressBar.Value = e.NewValue;
+                try
+                {
+                    var durStr = await VideoWebView.ExecuteScriptAsync("typeof getDuration === 'function' ? getDuration() : 0");
+                    if (double.TryParse(durStr, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out var dur) && dur > 0)
+                    {
+                        UpdateVideoDuration(dur);
+                    }
+                }
+                catch { }
             }
+
+            if (_currentVideoDuration <= 0) return;
+
+            var targetSec = Math.Clamp(frac * _currentVideoDuration, 0.0, _currentVideoDuration);
+            _currentVideoPosition = targetSec;
+            _seekIgnoreUntilUtc = DateTime.UtcNow.AddMilliseconds(900);
+            if (PlayerCurrentTimeText != null) PlayerCurrentTimeText.Text = FormatSeconds(targetSec);
+            UpdateScrubberVisual(frac * 100.0);
+            await SeekToSecondsAsync(targetSec);
         }
 
         private async Task SeekToSecondsAsync(double seconds)
         {
             try
             {
+                if (VideoWebView == null) return;
                 var secStr = seconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                if (_isDirectWatchMode)
-                {
-                    await VideoWebView.ExecuteScriptAsync($"document.querySelector('video')?.currentTime = {secStr};");
-                }
-                else
-                {
-                    await VideoWebView.ExecuteScriptAsync($"seekTo({secStr});");
-                }
+                await VideoWebView.ExecuteScriptAsync($"if (typeof seekTo === 'function') {{ seekTo({secStr}); }} else {{ var v = document.querySelector('video'); if (v) v.currentTime = {secStr}; }}");
             }
             catch { }
         }

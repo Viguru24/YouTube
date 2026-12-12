@@ -13,9 +13,10 @@ namespace VixzDesktop.Services
     /// <summary>
     /// TypeSafe AI "Jev" System-One decision engine client.
     /// Provides ultra-fast (70-300ms) non-generative decisions for:
-    /// 1. Autonomous authentication & account chooser resolution
+    /// 1. Autonomous authentication &amp; account chooser resolution
     /// 2. Optimal video stream / quality selection based on device state
-    /// 3. Autonomous video recommendation ranking & Next-Up curation
+    /// 3. Autonomous video recommendation ranking &amp; Next-Up curation
+    /// 4. Smart duplicate &amp; similar-rendition download guard
     /// </summary>
     public static class JevService
     {
@@ -243,5 +244,116 @@ namespace VixzDesktop.Services
 
             return null;
         }
+
+        /// <summary>
+        /// Task 4: Smart Duplicate &amp; Similar-Rendition Download Guard.
+        /// Evaluates candidate library files against an incoming download to catch exact matches,
+        /// alternate renditions (live/acoustic/remix/Vevo), and covers or mashups.
+        /// </summary>
+        public static async Task<JevDuplicateDecision?> CheckDuplicateDownloadAsync(
+            string incomingTitle,
+            string incomingChannel,
+            string cleanIncomingName,
+            List<(string FilePath, string DisplayName)> candidates)
+        {
+            if (!IsConfiguredAndEnabled || candidates == null || candidates.Count == 0)
+                return null;
+
+            try
+            {
+                var apiKey = CurrentApiKey;
+                if (string.IsNullOrWhiteSpace(apiKey)) return null;
+
+                var matchedCriteria = new Dictionary<string, string>();
+                var candidateMap = new Dictionary<string, (string FilePath, string DisplayName)>();
+                var limit = Math.Min(candidates.Count, 24);
+
+                var stateBuilder = new StringBuilder();
+                stateBuilder.AppendLine($"Incoming download title: '{incomingTitle}'");
+                stateBuilder.AppendLine($"Incoming channel/artist: '{incomingChannel}'");
+                stateBuilder.AppendLine($"Normalized incoming name: '{cleanIncomingName}'");
+                stateBuilder.AppendLine("Existing files in user's music/video library:");
+
+                for (int i = 0; i < limit; i++)
+                {
+                    var key = $"file_{i}";
+                    var item = candidates[i];
+                    matchedCriteria[key] = $"Existing library file: {item.DisplayName}";
+                    candidateMap[key] = item;
+                    stateBuilder.AppendLine($"- {key}: {item.DisplayName}");
+                }
+                matchedCriteria["none"] = "No file in the list matches this song";
+
+                var payload = new
+                {
+                    model = "jev-latest",
+                    state = stateBuilder.ToString(),
+                    questions = new Dictionary<string, object>
+                    {
+                        ["duplicate_verdict"] = new
+                        {
+                            type = "choice",
+                            instructions = "Decide if the incoming YouTube video is a duplicate of any existing file in the user's library, including the same song in a different rendition (live, acoustic, remix, extended, audio track vs music video, Vevo vs non-Vevo, re-upload) or a cover by another artist.",
+                            criteria = new Dictionary<string, string>
+                            {
+                                ["exact_duplicate"] = "Same song and same artist (same recording, official/Vevo video, remaster, or re-upload already in library)",
+                                ["different_rendition"] = "Same song by the same artist in a different rendition (live, acoustic, remix, extended, album track vs video, different performance/year)",
+                                ["cover_or_similar"] = "Same song performed by a different singer/cover artist, or a medley/mashup featuring an existing library song",
+                                ["unique_new"] = "A genuinely different song not present in the existing library"
+                            }
+                        },
+                        ["matched_file"] = new
+                        {
+                            type = "choice",
+                            instructions = "Choose the single closest matching file key from the existing library list, or 'none' if the incoming song is genuinely new.",
+                            criteria = matchedCriteria
+                        }
+                    }
+                };
+
+                using var request = new HttpRequestMessage(HttpMethod.Post, JevEndpoint);
+                request.Headers.Add("Authorization", $"Bearer {apiKey.Trim()}");
+                request.Content = new StringContent(JsonConvert.SerializeObject(payload), Encoding.UTF8, "application/json");
+
+                var response = await _httpClient.SendAsync(request);
+                if (!response.IsSuccessStatusCode)
+                {
+                    Debug.WriteLine($"[Jev] Duplicate check HTTP {(int)response.StatusCode}");
+                    return null;
+                }
+
+                var jsonStr = await response.Content.ReadAsStringAsync();
+                var jobj = JObject.Parse(jsonStr);
+                var verdict = jobj["answers"]?["duplicate_verdict"]?["choice"]?.ToString();
+                var matchedKey = jobj["answers"]?["matched_file"]?["choice"]?.ToString();
+
+                if (string.IsNullOrWhiteSpace(verdict))
+                    return null;
+
+                var decision = new JevDuplicateDecision { Verdict = verdict };
+                if (!string.IsNullOrWhiteSpace(matchedKey) &&
+                    !matchedKey.Equals("none", StringComparison.OrdinalIgnoreCase) &&
+                    candidateMap.TryGetValue(matchedKey, out var matched))
+                {
+                    decision.MatchedFilePath = matched.FilePath;
+                    decision.MatchedFileName = matched.DisplayName;
+                }
+
+                Debug.WriteLine($"[Jev] Duplicate decision for '{incomingTitle}': verdict='{decision.Verdict}', file='{decision.MatchedFileName}'");
+                return decision;
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"[Jev] CheckDuplicateDownloadAsync error: {ex.Message}");
+                return null;
+            }
+        }
+    }
+
+    public sealed class JevDuplicateDecision
+    {
+        public string Verdict { get; set; } = "unique_new";
+        public string? MatchedFilePath { get; set; }
+        public string? MatchedFileName { get; set; }
     }
 }

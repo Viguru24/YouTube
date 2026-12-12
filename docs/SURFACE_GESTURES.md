@@ -1,100 +1,73 @@
 # Vixz Player Surface & Swipe Gestures Guide
 
-This document outlines the architecture, spatial zones, and behavior of the **Surface & Multi-Touch Gesture Engine** in the Vixz YouTube Player application.
+This document describes the spatial touch zones and gesture behavior implemented by the Android video player ([PlayerGestureModifier.kt](file:///e:/Documents/GitHub/Youtube/app/src/main/java/com/example/ui/components/player/PlayerGestureModifier.kt) and [YouTubePlayerView.kt](file:///e:/Documents/GitHub/Youtube/app/src/main/java/com/example/ui/components/YouTubePlayerView.kt)) and the separate vertical Shorts player ([ShortsPlayerView.kt](file:///e:/Documents/GitHub/Youtube/app/src/main/java/com/example/ui/components/ShortsPlayerView.kt)).
 
 ---
 
-## 1. Spatial Touch Zones Diagram
+## 1. Standard Player 5-Zone Gesture Surface (`PlayerGestureModifier.kt`)
 
-The video playback surface is divided into three horizontal zones and two multi-touch modes:
+Tap actions and vertical/horizontal drag actions use distinct horizontal zones across the player surface:
 
 ```
-+-----------------------------------------------------------------------------------------+
-|                                    VIDEO PLAYER SURFACE                                 |
-|                                                                                         |
-|  [ 0% to 22% WIDTH ]             [ 22% to 78% WIDTH ]             [ 78% to 100% WIDTH ] |
-|  LEFT BORDER EDGE                CENTER CANVAS                    RIGHT BORDER EDGE     |
-|                                                                                         |
-|  1-Finger Vertical Drag:         1-Finger Vertical Drag:          1-Finger Vertical Drag: |
-|  ☀️ SCREEN BRIGHTNESS             ▲ Swipe Up   -> Next Video       🔊 MEDIA VOLUME       |
-|  (1% to 100%)                    ▼ Swipe Down -> Previous Video   (0% to 100%)          |
-|                                                                                         |
-|  Double-Tap:                     1-Finger Single Tap:             Double-Tap:           |
-|  ⏪ -10s Rewind                  ⏯️ Instant Play / Pause          ⏩ +10s Fast-Forward  |
-|                                                                                         |
-|                                  Double-Tap:                                            |
-|                                  ⛶ Toggle Fullscreen                                    |
-|                                                                                         |
-|                          ==================================                             |
-|                          2-FINGER MULTI-TOUCH (ANYWHERE):                               |
-|                          🔍 Pinch-to-Zoom (1.0x to 5.0x)                                |
-|                          ✥ Multi-Touch Smooth Pan                                       |
-+-----------------------------------------------------------------------------------------+
++---------------------------------------------------------------------------------------------------+
+|                                   STANDARD VIDEO PLAYER SURFACE                                   |
+|                                                                                                   |
+|  DRAG ZONES (Vertical 1-Finger Drag, unzoomed):                                                   |
+|  [   0% – 25%   ]               [       25% – 75%       ]               [   75% – 100%   ]        |
+|  LEFT EDGE                      MIDDLE DEADZONE                         RIGHT EDGE                |
+|  ☀️ Screen Brightness           (Vertical drag ignored)                 🔊 Media Volume           |
+|  (1% to 100%)                                                           (0% to 100%)              |
+|                                                                                                   |
+|  TAP ZONES (1-Finger Tap):                                                                        |
+|  [       0% – 38%       ]       [       38% – 62%       ]       [       62% – 100%       ]        |
+|  LEFT FLANK                     CENTER ZONE                     RIGHT FLANK                       |
+|  ⏪ Single Tap: -10s Rewind     ⏯️ Single Tap (220ms):          ⏩ Single Tap: +10s Forward       |
+|  (Stacks -20s, -30s... <=600ms)    Play/Pause or Wake Controls  (Stacks +20s, +30s... <=600ms)    |
+|                                 ⛶ Double Tap (<=320ms):                                           |
+|                                    Reset Zoom (if >1.02x) or Fullscreen                           |
+|                                                                                                   |
+|  ANYWHERE:                                                                                        |
+|  - Horizontal 1-Finger Drag (unzoomed): Seek / Scrub across min(duration, 90s)                    |
+|  - 2-Finger Pinch: Zoom 1.0x – 5.0x + Pan (snaps back to 1.0x on release if <= 1.05x)             |
+|  - 1-Finger Drag (while Zoom > 1.02x): 2D Viewport Pan (takes priority over edge/scrub drags)     |
++---------------------------------------------------------------------------------------------------+
 ```
 
 ---
 
-## 2. Gesture Breakdown & Behavior
+## 2. Detailed Standard Player Behavior
 
-### 🔍 A. Two-Finger Pinch-to-Zoom & Pan
-* **Trigger:** Place 2 fingers anywhere on the video screen.
-* **Zoom Range:** Fluidly scales between **1.0x (original fit)** and **5.0x (ultra zoom)**.
-* **Pan:** Moving both fingers glides the viewport smoothly around the enlarged video.
-* **Reset:** Pinching all the way back down resets `scale` to `1.0x` and centers the video offset back to `(0, 0)`.
-* **Clean Surface:** Zero intrusive pop-up badges or obstructive buttons while zooming.
+### Pinch-to-Zoom & 2D Pan (`PlayerGestureModifier.kt:148-153, 349-405`)
+- **Two-Finger Pinch:** Place 2 fingers anywhere to scale between **1.0x** and **5.0x** while panning simultaneously. Edge brightness, volume, and scrub drags are suppressed during pinch.
+- **Auto-Reset Snap:** On finger release after pinching, if zoom is `<= 1.05f`, scale snaps back to `1.0f` and pan resets to `(0, 0)`.
+- **Zoomed Panning Priority:** When `zoomScale > 1.02f` (and not actively pinching), any 1-finger drag anywhere on screen (including left/right edges) pans the zoomed frame with boundary clamping and consumes the gesture before brightness/volume/scrub detection.
 
----
+### Left & Right Edge Vertical Drags (`PlayerGestureModifier.kt:412-492`)
+- **Left Edge (`xRatio <= 0.25f`):** Vertical 1-finger drag adjusts window brightness (`0.01f..1.0f`, i.e., **1% to 100%**) and displays the [PlayerBrightnessHUD](file:///e:/Documents/GitHub/Youtube/app/src/main/java/com/example/ui/components/YouTubePlayerView.kt#L1420-L1424).
+- **Right Edge (`xRatio >= 0.75f`):** Vertical 1-finger drag adjusts Android `STREAM_MUSIC` volume (**0% to 100%**) and displays [PlayerVolumeHUD](file:///e:/Documents/GitHub/Youtube/app/src/main/java/com/example/ui/components/YouTubePlayerView.kt#L1427-L1430).
+- **Center Deadzone (`0.25f < xRatio < 0.75f`):** Vertical drags are intentionally ignored in the standard player to prevent accidental queue switches.
 
-### ☀️ B. Left Border (Brightness Control)
-* **Active Zone:** Leftmost **22%** of the screen.
-* **Gesture:** Slide 1 finger up or down along the left edge.
-* **Action:** Direct window brightness adjustment from **1%** to **100%**.
-* **Visual HUD:** Displays a sleek, animated glassmorphism brightness bar on the left with live percentage readout.
-* **Pan & Zoom State:** Always active, even when zoomed in.
+### Horizontal Scrub / Seek (`PlayerGestureModifier.kt:444-513`)
+- **1-Finger Horizontal Drag (`absX > touchSlop && absX > absY * 1.15f`, unzoomed):** Scrubs across up to `min(duration, 90_000ms)` proportional to horizontal swipe distance, showing a live target timestamp badge and seeking on release.
 
----
+### Single-Tap Flank Seeking (`PlayerGestureModifier.kt:161-245`)
+- **Left Zone (`xRatio < 0.38f`):** A **single tap** immediately rewinds **-10s**; consecutive taps within `600ms` accumulate `-20s`, `-30s`, etc.
+- **Right Zone (`xRatio > 0.62f`):** A **single tap** immediately fast-forwards **+10s**; consecutive taps within `600ms` accumulate `+20s`, `+30s`, etc.
 
-### 🔊 C. Right Border (Volume Control)
-* **Active Zone:** Rightmost **22%** of the screen.
-* **Gesture:** Slide 1 finger up or down along the right edge.
-* **Action:** Directly sets the Android system `STREAM_MUSIC` audio volume from **0%** to **100%**.
-* **Visual HUD:** Displays an animated glassmorphism volume bar on the right with live percentage readout.
-* **Pan & Zoom State:** Always active, even when zoomed in.
+### Center Zone Play/Pause, Auto-Hide & Fullscreen (`PlayerGestureModifier.kt:247-312`, `YouTubePlayerView.kt:452-459`)
+- **Single Tap (`0.38f..0.62f`, `220ms` debounce):** Cancels if a second tap begins within `320ms` (`< 0.25w` apart).
+  - When controls have auto-hidden (`3000ms` timer in `YouTubePlayerView.kt:454-458`, active whether playing or paused) and playback is paused, the first center tap wakes the controls cleanly without unpausing.
+  - Otherwise toggles Play / Pause in ExoPlayer or the WebView fallback element.
+- **Double Tap (`0.38f..0.62f`, within `320ms`):** If zoomed (`> 1.02f`), resets zoom and pan back to `1.0x`; otherwise toggles Fullscreen.
 
 ---
 
-### ⏭️ / ⏮️ D. Center Canvas (Next & Previous Video Swipe)
-* **Active Zone:** Center **56%** of the screen (between 22% and 78%).
-* **Swipe Up (▲):** Automatically navigates to the **Next Video** in the feed or playlist.
-* **Swipe Down (▼):** Automatically navigates to the **Previous Video**.
-* **When Zoomed In (>1.0x):** 1-finger drag in the center switches to panning the enlarged video without triggering video changes.
+## 3. Shorts Player Gesture Engine ([ShortsPlayerView.kt](file:///e:/Documents/GitHub/Youtube/app/src/main/java/com/example/ui/components/ShortsPlayerView.kt#L649-L712))
 
----
+Vertical Shorts use a dedicated gesture layer separate from `playerGestureEngine`:
 
-### ⏯️ E. Single Tap (Play / Pause & Controls)
-* **Trigger:** Single tap anywhere on the screen.
-* **Debounce Delay:** `240ms` (ensures double-taps never accidentally trigger pause).
-* **When Playing:** Instantly hides on-screen controls (0s linger).
-* **When Paused:** Displays all controls and keeps them visible until you resume playback.
-* **Zoom Compatibility:** Works reliably at any zoom level (1x to 5x).
-
----
-
-### ⏩ / ⏪ F. Double-Tap (Seek & Fullscreen)
-* **Double-Tap Right (65% to 100% width):** Skips **+10 seconds forward** and displays `⏩ +10s` HUD.
-* **Double-Tap Left (0% to 35% width):** Skips **-10 seconds backward** and displays `⏪ -10s` HUD.
-* **Double-Tap Center (35% to 65% width):** Toggles **Fullscreen / Orientation Lock**.
-* **Playback Continuity:** Double-tapping cancels any pending single-tap action, ensuring the video continues playing smoothly without pausing.
-
----
-
-## 3. Gesture Priority & Conflict Resolution Matrix
-
-| Event Detected | Touch Count | Position | Action Executed | Conflicts Prevented |
-|---|---|---|---|---|
-| **Multi-Touch Pinch** | 2 fingers | Anywhere | Pinch-to-Zoom & Pan | Disables volume/brightness so pinch is clean |
-| **Edge Drag Left** | 1 finger | `x < 0.22w` | Screen Brightness | Isolated from center swipe & tap |
-| **Edge Drag Right** | 1 finger | `x > 0.78w` | Media Volume | Isolated from center swipe & tap |
-| **Center Drag Up/Down** | 1 finger | `0.22w < x < 0.78w` | Next / Prev Video (or Pan if zoomed) | Will not trigger brightness or volume |
-| **Fast Double Tap** | 1 finger | Left / Right / Center | -10s / +10s / Fullscreen | Single-tap pause job cancelled before firing |
-| **Single Tap** | 1 finger | Anywhere | Toggle Play / Pause | Waits 240ms to verify no second tap occurs |
+| Action | Gesture | Behavior |
+|---|---|---|
+| **Play / Pause** | Single tap anywhere | Toggles native `ExoPlayer` or Shorts WebView `<video>` playback |
+| **Seek ±5s** | Double-tap left or right half (`w / 2`) | Seeks `-5s` (left half) or `+5s` (right half) |
+| **Next / Previous Short** | Vertical drag anywhere (`±35px` threshold) | Drag up (`totalDragAmount < -35f`) -> Next Short; Drag down (`> +35f`) -> Previous Short |

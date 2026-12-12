@@ -611,10 +611,14 @@ class YouTubeViewModel(application: Application) : AndroidViewModel(application)
                     .distinctBy { it.youtubeId }
 
                 if (fresh.isNotEmpty()) {
+                    val latestWatched = watchedVideoIds.value
                     val currentIds = _categoryVideos.value.map { it.youtubeId }.toSet()
-                    val newUnique = fresh.filter { it.youtubeId !in currentIds }
+                    val newUnique = fresh.filter { it.youtubeId !in currentIds && it.youtubeId !in latestWatched }
                     if (newUnique.isNotEmpty()) {
-                        _categoryVideos.value = (_categoryVideos.value + newUnique).distinctBy { it.youtubeId }.take(150)
+                        _categoryVideos.value = (_categoryVideos.value + newUnique)
+                            .filter { it.youtubeId !in latestWatched }
+                            .distinctBy { it.youtubeId }
+                            .take(150)
                         repository.saveVideos(newUnique)
                     }
                 }
@@ -676,7 +680,8 @@ class YouTubeViewModel(application: Application) : AndroidViewModel(application)
                 val valid = keepVideos.filter {
                     it.youtubeId !in _dislikedVideoIds.value &&
                     it.youtubeId !in watched &&
-                    !(it.lastWatchedTimestamp > 0L && it.lastPositionSeconds > 30)
+                    it.lastWatchedTimestamp == 0L &&
+                    it.lastPositionSeconds == 0
                 }.sortedWith(
                     compareByDescending<VideoEntity> { video ->
                         val ch = video.channelName.lowercase().trim()
@@ -780,6 +785,11 @@ class YouTubeViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             selectedCategory.collectLatest { category ->
                 feedBatchIndex = 0
+                if (category.contains("Watch Later", ignoreCase = true) ||
+                    category.contains("Favorite", ignoreCase = true) ||
+                    category.contains("Star", ignoreCase = true)) {
+                    return@collectLatest
+                }
                 try {
                     // Step A: Instant Local DB Cache (<1ms)
                     val cached = if (category == "All" || category.contains("Latest", ignoreCase = true)) {
@@ -796,7 +806,8 @@ class YouTubeViewModel(application: Application) : AndroidViewModel(application)
                     val validCached = cached.filter {
                         it.youtubeId !in _dislikedVideoIds.value &&
                         it.youtubeId !in watched &&
-                        !(it.lastWatchedTimestamp > 0L && it.lastPositionSeconds > 30) &&
+                        it.lastWatchedTimestamp == 0L &&
+                        it.lastPositionSeconds == 0 &&
                         !YouTubeUtils.isForeignLanguageContent(it.title, it.channelName)
                     }.sortedWith(compareBy { YouTubeUtils.parsePublishedTimeToSeconds(it.publishedTimeText) })
                     val isHomeFeed = category == "All" || category.contains("Latest", ignoreCase = true)
@@ -820,11 +831,13 @@ class YouTubeViewModel(application: Application) : AndroidViewModel(application)
                                         batchSize = 30,
                                         forceRefresh = true,
                                         onBatchUpdate = { wave1 ->
+                                            val latestWatched = watchedVideoIds.value
                                             val quickFiltered = wave1
                                                 .filter { !YouTubeUtils.isForeignLanguageContent(it.title, it.channelName) }
-                                                .filter { it.youtubeId !in _dislikedVideoIds.value && it.youtubeId !in watched && it.lastWatchedTimestamp == 0L && it.lastPositionSeconds == 0 }
+                                                .filter { it.youtubeId !in _dislikedVideoIds.value && it.youtubeId !in latestWatched && it.lastWatchedTimestamp == 0L && it.lastPositionSeconds == 0 }
                                             if (quickFiltered.isNotEmpty()) {
                                                 val merged = (quickFiltered + _categoryVideos.value)
+                                                    .filter { it.youtubeId !in latestWatched }
                                                     .distinctBy { it.youtubeId }
                                                     .sortedWith(compareBy { YouTubeUtils.parsePublishedTimeToSeconds(it.publishedTimeText) })
                                                 _categoryVideos.value = merged
@@ -837,11 +850,13 @@ class YouTubeViewModel(application: Application) : AndroidViewModel(application)
                             val discoveryDeferred = async {
                                 try {
                                     val disc = com.example.data.remote.YouTubeLiveSearchService.fetchIntelligentDiscoveryVideos(_subscribedCreators.value, forceRefresh = true)
+                                    val latestWatched = watchedVideoIds.value
                                     val quickDisc = disc
                                         .filter { !YouTubeUtils.isForeignLanguageContent(it.title, it.channelName) }
-                                        .filter { it.youtubeId !in _dislikedVideoIds.value && it.youtubeId !in watched && !(it.lastWatchedTimestamp > 0L && it.lastPositionSeconds > 30) }
+                                        .filter { it.youtubeId !in _dislikedVideoIds.value && it.youtubeId !in latestWatched && it.lastWatchedTimestamp == 0L && it.lastPositionSeconds == 0 }
                                     if (quickDisc.isNotEmpty()) {
                                         val merged = (_categoryVideos.value + quickDisc)
+                                            .filter { it.youtubeId !in latestWatched }
                                             .distinctBy { it.youtubeId }
                                             .sortedWith(compareBy { YouTubeUtils.parsePublishedTimeToSeconds(it.publishedTimeText) })
                                         _categoryVideos.value = merged
@@ -855,9 +870,10 @@ class YouTubeViewModel(application: Application) : AndroidViewModel(application)
                     } else {
                         com.example.data.remote.YouTubeLiveSearchService.fetchCategoryFeed(category, forceRefresh = true)
                     }
+                    val latestWatched = watchedVideoIds.value
                     val filtered = fetched
                         .filter { !YouTubeUtils.isForeignLanguageContent(it.title, it.channelName) }
-                        .filter { it.youtubeId !in _dislikedVideoIds.value && it.youtubeId !in watched && it.lastWatchedTimestamp == 0L && it.lastPositionSeconds == 0 }
+                        .filter { it.youtubeId !in _dislikedVideoIds.value && it.youtubeId !in latestWatched && it.lastWatchedTimestamp == 0L && it.lastPositionSeconds == 0 }
                         .sortedWith(compareBy { YouTubeUtils.parsePublishedTimeToSeconds(it.publishedTimeText) })
 
                     if (filtered.isNotEmpty()) {
@@ -943,9 +959,10 @@ class YouTubeViewModel(application: Application) : AndroidViewModel(application)
                                 batchSize = 30,
                                 forceRefresh = true,
                                 onBatchUpdate = { wave1 ->
+                                    val latestWatched = watchedVideoIds.value
                                     val quickList = wave1
                                         .filter { !YouTubeUtils.isForeignLanguageContent(it.title, it.channelName) }
-                                        .filter { it.youtubeId !in _dislikedVideoIds.value && it.youtubeId !in watched }
+                                        .filter { it.youtubeId !in _dislikedVideoIds.value && it.youtubeId !in latestWatched && it.lastWatchedTimestamp == 0L && it.lastPositionSeconds == 0 }
                                         .distinctBy { it.youtubeId }
                                         .sortedWith(compareBy { YouTubeUtils.parsePublishedTimeToSeconds(it.publishedTimeText) })
                                     if (quickList.isNotEmpty()) {
@@ -971,6 +988,7 @@ class YouTubeViewModel(application: Application) : AndroidViewModel(application)
                 val favList = allCached.filter { it.isFavorite }
                 val histList = allCached.filter { it.lastWatchedTimestamp > 0L }
 
+                val latestWatched = watchedVideoIds.value
                 val ranked = com.example.data.repository.RecommendationEngine.scoreAndRankVideos(
                     videos = combined,
                     favorites = favList,
@@ -978,7 +996,7 @@ class YouTubeViewModel(application: Application) : AndroidViewModel(application)
                     mutedChannels = mutedChannels.value,
                     dislikedVideoIds = _dislikedVideoIds.value,
                     settings = _algorithmSettings.value
-                ).filter { it.youtubeId !in watched }
+                ).filter { it.youtubeId !in latestWatched && it.lastWatchedTimestamp == 0L && it.lastPositionSeconds == 0 }
 
                 if (ranked.isNotEmpty()) {
                     _categoryVideos.value = ranked
@@ -1110,10 +1128,13 @@ class YouTubeViewModel(application: Application) : AndroidViewModel(application)
                 }
 
                 // Step B: Parallel Live Channel Fetch from YouTube (Always live & forced fresh)
-                val latestVideos = com.example.data.remote.YouTubeLiveSearchService.fetchChannelLatestVideos(channelName, forceRefresh = true)
-                    .filter { it.youtubeId !in watched }
+                val fetchedLatest = com.example.data.remote.YouTubeLiveSearchService.fetchChannelLatestVideos(channelName, forceRefresh = true)
+                val latestWatched = watchedVideoIds.value
+                val latestVideos = fetchedLatest
+                    .filter { it.youtubeId !in latestWatched && it.lastWatchedTimestamp == 0L && it.lastPositionSeconds == 0 }
                 if (latestVideos.isNotEmpty()) {
                     val merged = (latestVideos + _categoryVideos.value)
+                        .filter { it.youtubeId !in latestWatched }
                         .distinctBy { it.youtubeId }
                         .sortedWith(
                             compareBy<VideoEntity> { com.example.util.YouTubeUtils.parsePublishedTimeToSeconds(it.publishedTimeText) }
@@ -1188,7 +1209,20 @@ class YouTubeViewModel(application: Application) : AndroidViewModel(application)
             mutedSet.none { it == chan || (it.length >= 3 && chan.contains(it)) } &&
             !YouTubeUtils.isForeignLanguageContent(video.title, video.channelName)
         }
-        if (category != "All") {
+        val isSpecialFilter = category == "All" ||
+            category.contains("Latest", ignoreCase = true) ||
+            category.contains("Watch Later", ignoreCase = true) ||
+            category.contains("Favorite", ignoreCase = true) ||
+            category.contains("Star", ignoreCase = true) ||
+            category == "🔔 Subscriptions" ||
+            category.contains("24h", ignoreCase = true) ||
+            category.contains("24 hours", ignoreCase = true) ||
+            category.contains("Last 24", ignoreCase = true) ||
+            category.equals("Today", ignoreCase = true) ||
+            category.contains("hour", ignoreCase = true) ||
+            category.contains("week", ignoreCase = true) ||
+            category.contains("month", ignoreCase = true)
+        if (!isSpecialFilter) {
             filtered = filtered.filter { it.category.equals(category, ignoreCase = true) }
         }
         if (query.isNotBlank()) {
@@ -1226,13 +1260,16 @@ class YouTubeViewModel(application: Application) : AndroidViewModel(application)
         historyIds + inMemory
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
 
+    private val lastVpsNotifyTimeMap = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
     fun markVideoAsWatched(
         youtubeId: String,
         positionSeconds: Int = 0,
         title: String = "",
         channel: String = "",
         duration: String = "",
-        thumbnail: String = ""
+        thumbnail: String = "",
+        notifyVps: Boolean = true
     ) {
         if (youtubeId.isBlank()) return
         val cleanId = youtubeId.trim()
@@ -1244,21 +1281,23 @@ class YouTubeViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             try {
                 repository.updatePlaybackPosition(cleanId, positionSeconds)
-                repository.updateWatchLater(cleanId, false)
-                val vid = repository.getVideoDirect(cleanId)
-                val finalTitle = title.ifBlank { vid?.title ?: "" }
-                val finalChannel = channel.ifBlank { vid?.channelName ?: "" }
-                val finalDuration = duration.ifBlank { vid?.durationText ?: "" }
-                val finalThumb = thumbnail.ifBlank { vid?.thumbnailUrl ?: "" }
-                com.example.data.remote.VpsSyncManager.notifyWatched(
-                    context = getApplication(),
-                    youtubeId = cleanId,
-                    title = finalTitle,
-                    channel = finalChannel,
-                    duration = finalDuration,
-                    thumbnail = finalThumb,
-                    positionSeconds = positionSeconds
-                )
+                if (notifyVps) {
+                    val vid = repository.getVideoDirect(cleanId)
+                    val finalTitle = title.ifBlank { vid?.title ?: "" }
+                    val finalChannel = channel.ifBlank { vid?.channelName ?: "" }
+                    val finalDuration = duration.ifBlank { vid?.durationText ?: "" }
+                    val finalThumb = thumbnail.ifBlank { vid?.thumbnailUrl ?: "" }
+                    lastVpsNotifyTimeMap[cleanId] = System.currentTimeMillis()
+                    com.example.data.remote.VpsSyncManager.notifyWatched(
+                        context = getApplication(),
+                        youtubeId = cleanId,
+                        title = finalTitle,
+                        channel = finalChannel,
+                        duration = finalDuration,
+                        thumbnail = finalThumb,
+                        positionSeconds = positionSeconds
+                    )
+                }
                 if (_algorithmSettings.value.autoDeleteDownloads.equals("Watched", ignoreCase = true)) {
                     checkAndCleanExpiredDownloads()
                 }
@@ -1395,32 +1434,32 @@ class YouTubeViewModel(application: Application) : AndroidViewModel(application)
         }
 
         // Immediately filter out from active feed lists and background buffer so returning to feed shows it removed
-        markVideoAsWatched(
-            youtubeId = video.youtubeId,
-            positionSeconds = video.lastPositionSeconds,
-            title = video.title,
-            channel = video.channelName,
-            duration = video.durationText,
-            thumbnail = video.thumbnailUrl
-        )
+        val cleanId = video.youtubeId.trim()
+        _inMemoryWatchedIds.value = _inMemoryWatchedIds.value + cleanId
+        _categoryVideos.value = _categoryVideos.value.filter { it.youtubeId != cleanId }
+        _feedBuffer.value = _feedBuffer.value.filter { it.youtubeId != cleanId }
+        _shortsQueue.value = _shortsQueue.value.filter { it.youtubeId != cleanId }
+        _liveSearchResults.value = _liveSearchResults.value.filter { it.youtubeId != cleanId }
 
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             val now = System.currentTimeMillis()
-            val existing = repository.getVideoDirect(video.youtubeId)
+            val existing = repository.getVideoDirect(cleanId)
             val posToKeep = if (video.lastPositionSeconds > 0) {
                 video.lastPositionSeconds
             } else {
                 existing?.lastPositionSeconds ?: 0
             }
+            val watchLaterToKeep = existing?.isWatchLater ?: video.isWatchLater
             val isDownloadedState = (existing?.isDownloaded == true) || video.isDownloaded || isOffline
             val localPathToKeep = existing?.localFilePath?.ifBlank { null } ?: video.localFilePath
             val sizeMbToKeep = if ((existing?.downloadSizeMb ?: 0f) > 0f) existing?.downloadSizeMb ?: 0f else video.downloadSizeMb
 
-            if (_activeVideo.value?.youtubeId == video.youtubeId) {
+            if (_activeVideo.value?.youtubeId == cleanId) {
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
                     _activeVideo.value = _activeVideo.value?.copy(
                         lastPositionSeconds = posToKeep,
-                        isWatchLater = false,
+                        lastWatchedTimestamp = now,
+                        isWatchLater = watchLaterToKeep,
                         isDownloaded = isDownloadedState,
                         localFilePath = localPathToKeep,
                         downloadSizeMb = sizeMbToKeep,
@@ -1432,7 +1471,7 @@ class YouTubeViewModel(application: Application) : AndroidViewModel(application)
             val updated = (existing ?: video).copy(
                 lastWatchedTimestamp = now,
                 lastPositionSeconds = posToKeep,
-                isWatchLater = false,
+                isWatchLater = watchLaterToKeep,
                 isDownloaded = isDownloadedState,
                 localFilePath = localPathToKeep,
                 downloadSizeMb = sizeMbToKeep,
@@ -1440,7 +1479,20 @@ class YouTubeViewModel(application: Application) : AndroidViewModel(application)
                 publishedTimeText = video.publishedTimeText.ifBlank { existing?.publishedTimeText.orEmpty() }
             )
             repository.saveVideo(updated)
-            repository.updateWatchHistory(video.youtubeId, posToKeep)
+            repository.updateWatchHistory(cleanId, posToKeep)
+            lastVpsNotifyTimeMap[cleanId] = now
+            com.example.data.remote.VpsSyncManager.notifyWatched(
+                context = getApplication(),
+                youtubeId = cleanId,
+                title = updated.title,
+                channel = updated.channelName,
+                duration = updated.durationText,
+                thumbnail = updated.thumbnailUrl,
+                positionSeconds = posToKeep
+            )
+            if (_algorithmSettings.value.autoDeleteDownloads.equals("Watched", ignoreCase = true)) {
+                checkAndCleanExpiredDownloads()
+            }
         }
     }
 
@@ -1604,26 +1656,35 @@ class YouTubeViewModel(application: Application) : AndroidViewModel(application)
 
     fun updatePlaybackPosition(youtubeId: String, positionSeconds: Int) {
         if (positionSeconds >= 0) {
-            markVideoAsWatched(youtubeId, positionSeconds)
+            val cleanId = youtubeId.trim()
+            val now = System.currentTimeMillis()
+            val lastNotified = lastVpsNotifyTimeMap[cleanId] ?: 0L
+            val shouldNotifyVps = (now - lastNotified) >= 15_000L
+            markVideoAsWatched(youtubeId, positionSeconds, notifyVps = shouldNotifyVps)
         }
     }
 
     fun setActiveVideo(youtubeId: String, startSeconds: Int = 0) {
         _isPlayingAsShort.value = false
         _activeVideoId.value = youtubeId
-        markVideoAsWatched(youtubeId, startSeconds)
+        val cleanId = youtubeId.trim()
+        _inMemoryWatchedIds.value = _inMemoryWatchedIds.value + cleanId
+        _categoryVideos.value = _categoryVideos.value.filter { it.youtubeId != cleanId }
+        _feedBuffer.value = _feedBuffer.value.filter { it.youtubeId != cleanId }
+        _shortsQueue.value = _shortsQueue.value.filter { it.youtubeId != cleanId }
+        _liveSearchResults.value = _liveSearchResults.value.filter { it.youtubeId != cleanId }
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            val existing = repository.getVideoDirect(youtubeId)
+            val existing = repository.getVideoDirect(cleanId)
             val posToKeep = if (startSeconds > 0) {
                 startSeconds
             } else {
                 existing?.lastPositionSeconds ?: 0
             }
             val video = (existing ?: VideoEntity(
-                youtubeId = youtubeId,
-                title = "YouTube Video ($youtubeId)",
+                youtubeId = cleanId,
+                title = "YouTube Video ($cleanId)",
                 channelName = "Personal YouTube",
-                thumbnailUrl = YouTubeUtils.getThumbnailUrl(youtubeId),
+                thumbnailUrl = YouTubeUtils.getThumbnailUrl(cleanId),
                 durationText = "10:00",
                 category = "General",
                 lastPositionSeconds = posToKeep
@@ -1632,7 +1693,17 @@ class YouTubeViewModel(application: Application) : AndroidViewModel(application)
                 _activeVideo.value = video
             }
             repository.saveVideo(video)
-            repository.updateWatchHistory(youtubeId, posToKeep)
+            repository.updateWatchHistory(cleanId, posToKeep)
+            lastVpsNotifyTimeMap[cleanId] = System.currentTimeMillis()
+            com.example.data.remote.VpsSyncManager.notifyWatched(
+                context = getApplication(),
+                youtubeId = cleanId,
+                title = video.title,
+                channel = video.channelName,
+                duration = video.durationText,
+                thumbnail = video.thumbnailUrl,
+                positionSeconds = posToKeep
+            )
         }
     }
 
@@ -1750,6 +1821,10 @@ class YouTubeViewModel(application: Application) : AndroidViewModel(application)
     fun toggleWatchLater(youtubeId: String, currentWatchLater: Boolean) {
         val found = _categoryVideos.value.find { it.youtubeId == youtubeId }
             ?: _liveSearchResults.value.find { it.youtubeId == youtubeId }
+            ?: _feedBuffer.value.find { it.youtubeId == youtubeId }
+            ?: watchLaterVideos.value.find { it.youtubeId == youtubeId }
+            ?: watchHistory.value.find { it.youtubeId == youtubeId }
+            ?: videos.value.find { it.youtubeId == youtubeId }
             ?: _activeVideo.value?.takeIf { it.youtubeId == youtubeId }
         if (found != null) {
             toggleWatchLater(found)
@@ -1813,6 +1888,14 @@ class YouTubeViewModel(application: Application) : AndroidViewModel(application)
             _activeVideo.value = newVideo
             _activeVideoId.value = extractedId
             _isPlayingAsShort.value = YouTubeUtils.isShortVideo(newVideo)
+            markVideoAsWatched(
+                youtubeId = extractedId,
+                positionSeconds = 0,
+                title = videoTitle,
+                channel = channel,
+                duration = newVideo.durationText,
+                thumbnail = thumbnailUrl
+            )
 
             onSuccess(newVideo)
         }
@@ -1829,9 +1912,10 @@ class YouTubeViewModel(application: Application) : AndroidViewModel(application)
                     com.example.data.remote.YouTubeLiveSearchService.clearCache()
                     val fetched = com.example.data.remote.YouTubeLiveSearchService.fetchCategoryFeed(cat, forceRefresh = true)
                     val watched = watchedVideoIds.value
+                    val latestWatched = watchedVideoIds.value
                     val filtered = fetched
                         .filter { !YouTubeUtils.isForeignLanguageContent(it.title, it.channelName) }
-                        .filter { it.youtubeId !in _dislikedVideoIds.value && it.youtubeId !in watched && it.lastWatchedTimestamp == 0L && it.lastPositionSeconds == 0 }
+                        .filter { it.youtubeId !in _dislikedVideoIds.value && it.youtubeId !in latestWatched && it.lastWatchedTimestamp == 0L && it.lastPositionSeconds == 0 }
                         .sortedWith(compareBy { YouTubeUtils.parsePublishedTimeToSeconds(it.publishedTimeText) })
                     if (filtered.isNotEmpty()) {
                         _categoryVideos.value = filtered

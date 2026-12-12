@@ -667,6 +667,7 @@ fun MainAppContent(
                         0 -> HomeScreen(
                             videos = videos,
                             historyVideos = watchHistory,
+                            watchLaterVideos = watchLaterVideos,
                             watchedVideoIds = watchedVideoIds,
                             categories = categories,
                             selectedCategory = selectedCategory,

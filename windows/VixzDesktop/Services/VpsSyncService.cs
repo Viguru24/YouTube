@@ -141,7 +141,16 @@ namespace VixzDesktop.Services
                     duration = v.DurationText ?? "",
                     thumbnail = v.ThumbnailUrl ?? "",
                     position = StorageService.GetPlaybackPosition(v.Id),
-                    watched_at = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+                    watched_at = (long?)null
+                }).ToList();
+
+                var localWatchLater = StorageService.Settings.WatchLater.Select(v => new
+                {
+                    video_id = v.Id,
+                    title = v.Title ?? "",
+                    channel = v.ChannelTitle ?? "",
+                    duration = v.DurationText ?? "",
+                    thumbnail = v.ThumbnailUrl ?? ""
                 }).ToList();
 
                 var payload = new
@@ -149,6 +158,7 @@ namespace VixzDesktop.Services
                     client_id = "vixz-windows",
                     watched = localWatched,
                     favorites = StorageService.Settings.Favorites.Select(f => f.Id).ToList(),
+                    watch_later = localWatchLater,
                     disliked_videos = StorageService.Settings.DislikedVideoIds,
                     disliked_channels = StorageService.Settings.DislikedChannels
                         .Select(UserProfileData.SanitizeChannelName)
@@ -226,12 +236,39 @@ namespace VixzDesktop.Services
                         StorageService.Settings.WatchHistory.InsertRange(0, newVids);
                     }
 
-                    // Auto-remove any newly synced watched videos from Watch Later
-                    StorageService.Settings.WatchLater.RemoveAll(v => existingHistoryIds.Contains(v.Id));
-
-                    if (StorageService.Settings.WatchHistory.Count > 500)
+                    if (StorageService.Settings.WatchHistory.Count > 2000)
                     {
-                        StorageService.Settings.WatchHistory = StorageService.Settings.WatchHistory.Take(500).ToList();
+                        StorageService.Settings.WatchHistory = StorageService.Settings.WatchHistory.Take(2000).ToList();
+                    }
+                }
+
+                // 2b. Merge Watch Later
+                var serverWatchLater = data["watch_later"] as JArray ?? data["watchLater"] as JArray;
+                if (serverWatchLater != null)
+                {
+                    var existingWlIds = new HashSet<string>(
+                        StorageService.Settings.WatchLater.Select(v => v.Id),
+                        StringComparer.OrdinalIgnoreCase
+                    );
+                    var newWl = new List<VideoItem>();
+                    foreach (var item in serverWatchLater)
+                    {
+                        var vid = item["video_id"]?.ToString();
+                        if (string.IsNullOrWhiteSpace(vid) || existingWlIds.Contains(vid)) continue;
+                        newWl.Add(new VideoItem
+                        {
+                            Id = vid,
+                            Title = item["title"]?.ToString() ?? $"Video {vid}",
+                            ChannelTitle = item["channel"]?.ToString() ?? "YouTube",
+                            ThumbnailUrl = item["thumbnail"]?.ToString() ?? $"https://img.youtube.com/vi/{vid}/hqdefault.jpg",
+                            DurationText = item["duration"]?.ToString() ?? "",
+                            IsWatchLater = true
+                        });
+                        existingWlIds.Add(vid);
+                    }
+                    if (newWl.Count > 0)
+                    {
+                        StorageService.Settings.WatchLater.InsertRange(0, newWl);
                     }
                 }
 

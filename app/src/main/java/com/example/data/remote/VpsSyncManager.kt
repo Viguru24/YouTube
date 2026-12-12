@@ -161,6 +161,7 @@ object VpsSyncManager {
             val allVideos = videoDao.getAllVideosDirect()
             val watchedEntities = allVideos.filter { it.lastWatchedTimestamp > 0L || it.lastPositionSeconds > 0 }
             val favorites = allVideos.filter { it.isFavorite }.map { it.youtubeId }
+            val watchLaterEntities = allVideos.filter { it.isWatchLater }
 
             val creatorPrefs = context.getSharedPreferences("creator_prefs", Context.MODE_PRIVATE)
             val localCreators = if (subscribedChannels.isNotEmpty()) {
@@ -189,6 +190,18 @@ object VpsSyncManager {
             val favJsonArray = JSONArray()
             favorites.forEach { favJsonArray.put(it) }
 
+            val watchLaterJsonArray = JSONArray()
+            watchLaterEntities.forEach { v ->
+                val obj = JSONObject().apply {
+                    put("video_id", v.youtubeId)
+                    put("title", v.title)
+                    put("channel", v.channelName)
+                    put("duration", v.durationText)
+                    put("thumbnail", v.thumbnailUrl)
+                }
+                watchLaterJsonArray.put(obj)
+            }
+
             val subJsonArray = JSONArray()
             localCreators
                 .map { com.example.data.model.UserProfileData.sanitizeChannelName(it) }
@@ -203,6 +216,7 @@ object VpsSyncManager {
                 put("client_id", "vixz-android")
                 put("watched", watchedJsonArray)
                 put("favorites", favJsonArray)
+                put("watch_later", watchLaterJsonArray)
                 put("disliked_videos", disJsonArray)
                 put("disliked_channels", JSONArray())
                 put("subscribed_channels", subJsonArray)
@@ -257,9 +271,6 @@ object VpsSyncManager {
                             val newTimestamp = maxOf(existing.lastWatchedTimestamp, watchedAt)
                             val newPos = if (pos > 0) maxOf(existing.lastPositionSeconds, pos) else existing.lastPositionSeconds
                             videoDao.updateWatchHistory(vid, newTimestamp, newPos)
-                            if (existing.isWatchLater) {
-                                videoDao.updateWatchLater(vid, false)
-                            }
                         } else {
                             videoDao.insertVideo(
                                 VideoEntity(
@@ -301,6 +312,35 @@ object VpsSyncManager {
                                         channelName = item?.optString("channel", "YouTube") ?: "YouTube",
                                         thumbnailUrl = "https://i.ytimg.com/vi/$fVid/hqdefault.jpg",
                                         isFavorite = true
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 2b. Merge Watch Later from Server
+                val serverWatchLater = respJson.optJSONArray("watch_later") ?: respJson.optJSONArray("watchLater")
+                if (serverWatchLater != null) {
+                    for (i in 0 until serverWatchLater.length()) {
+                        val item = serverWatchLater.optJSONObject(i)
+                        val wlVid = item?.optString("video_id")?.trim() ?: serverWatchLater.optString(i, "").trim()
+                        if (wlVid.isNotBlank()) {
+                            val existing = videoDao.getVideoById(wlVid)
+                            if (existing != null) {
+                                if (!existing.isWatchLater) {
+                                    videoDao.updateWatchLater(wlVid, true)
+                                }
+                            } else {
+                                videoDao.insertVideo(
+                                    VideoEntity(
+                                        youtubeId = wlVid,
+                                        title = item?.optString("title", "Video $wlVid") ?: "Video $wlVid",
+                                        channelName = item?.optString("channel", "YouTube") ?: "YouTube",
+                                        thumbnailUrl = item?.optString("thumbnail", "https://i.ytimg.com/vi/$wlVid/hqdefault.jpg")
+                                            ?: "https://i.ytimg.com/vi/$wlVid/hqdefault.jpg",
+                                        durationText = item?.optString("duration", "") ?: "",
+                                        isWatchLater = true
                                     )
                                 )
                             }

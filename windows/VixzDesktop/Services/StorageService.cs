@@ -178,13 +178,10 @@ namespace VixzDesktop.Services
             if (video == null || string.IsNullOrWhiteSpace(video.Id)) return;
             Settings.WatchHistory.RemoveAll(v => v.Id.Equals(video.Id, StringComparison.OrdinalIgnoreCase));
             Settings.WatchHistory.Insert(0, video);
-            if (Settings.WatchHistory.Count > 100)
+            if (Settings.WatchHistory.Count > 2000)
             {
                 Settings.WatchHistory.RemoveAt(Settings.WatchHistory.Count - 1);
             }
-            // Auto-remove watched video from Watch Later
-            Settings.WatchLater.RemoveAll(v => v.Id.Equals(video.Id, StringComparison.OrdinalIgnoreCase));
-            video.IsWatchLater = false;
             Save();
 
             _ = VpsSyncService.NotifyWatchedAsync(video);
@@ -334,7 +331,8 @@ namespace VixzDesktop.Services
 
         public static void ToggleWatchLater(VideoItem video)
         {
-            var existing = Settings.WatchLater.Find(v => v.Id == video.Id);
+            if (video == null || string.IsNullOrWhiteSpace(video.Id)) return;
+            var existing = Settings.WatchLater.Find(v => v.Id.Equals(video.Id, StringComparison.OrdinalIgnoreCase));
             if (existing != null)
             {
                 Settings.WatchLater.Remove(existing);

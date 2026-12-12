@@ -99,9 +99,10 @@ namespace VixzDesktop.Services
             FrameworkElement? visualFallback,
             string videoTitle,
             double positionSeconds,
-            string? targetFolder = null)
+            string? targetFolder = null,
+            string? channelTitle = null)
         {
-            return CaptureAndSaveAsync(webView, null, visualFallback, videoTitle, positionSeconds, targetFolder);
+            return CaptureAndSaveAsync(webView, null, visualFallback, videoTitle, positionSeconds, targetFolder, channelTitle);
         }
 
         public static async Task<string?> CaptureAndSaveAsync(
@@ -110,21 +111,14 @@ namespace VixzDesktop.Services
             FrameworkElement? visualFallback,
             string videoTitle,
             double positionSeconds,
-            string? targetFolder = null)
+            string? targetFolder = null,
+            string? channelTitle = null)
         {
             try
             {
                 var directory = GetTargetDirectory(targetFolder);
-                var safeTitle = Regex.Replace(videoTitle, @"[^a-zA-Z0-9_-]", "_");
-                if (safeTitle.Length > 30) safeTitle = safeTitle.Substring(0, 30);
-                safeTitle = safeTitle.Trim('_');
-                if (string.IsNullOrWhiteSpace(safeTitle)) safeTitle = "Video";
-
-                var timeStr = TimeSpan.FromSeconds(positionSeconds);
-                var formattedTime = $"{timeStr.Minutes:D2}m{timeStr.Seconds:D2}s";
-                var dateStamp = DateTime.Now.ToString("yyyyMMdd_HHmmss");
-                var fileName = $"Vixz_{safeTitle}_{formattedTime}_{dateStamp}.jpg";
-                var fullPath = Path.Combine(directory, fileName);
+                var cleanBase = MediaFilenameHelper.BuildCleanMediaBaseName(videoTitle, channelTitle: channelTitle, fallback: "Snapshot");
+                var fullPath = MediaFilenameHelper.GetUniqueFilePath(directory, cleanBase, ".jpg");
 
                 // 1. Hardware-accelerated WebView2 Capture Preview with clean overlay removal & video cropping
                 if (webView?.CoreWebView2 != null)

@@ -28,6 +28,26 @@ def get_db():
     conn.row_factory = sqlite3.Row
     return conn
 
+def normalize_watched_at(raw_val) -> str:
+    """Convert epoch ms/s or timestamp string into 'YYYY-MM-DD HH:MM:SS' UTC, or '' if absent."""
+    if raw_val is None or raw_val == "":
+        return ""
+    try:
+        if isinstance(raw_val, (int, float)) or (isinstance(raw_val, str) and raw_val.strip().isdigit()):
+            ts = float(raw_val)
+            if ts <= 0:
+                return ""
+            if ts > 1e11:  # epoch milliseconds
+                ts /= 1000.0
+            return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        s = str(raw_val).strip()
+        if len(s) >= 19 and s[4] == "-" and s[7] == "-":
+            return s[:19].replace("T", " ")
+    except Exception:
+        pass
+    return ""
+
+
 def sanitize_channel_name(name: str) -> str:
     if not name:
         return ""
@@ -78,6 +98,16 @@ def init_db():
                 video_id TEXT PRIMARY KEY,
                 title TEXT,
                 channel TEXT,
+                added_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS watch_later (
+                video_id TEXT PRIMARY KEY,
+                title TEXT,
+                channel TEXT,
+                duration TEXT,
+                thumbnail TEXT,
                 added_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
         """)
@@ -168,9 +198,10 @@ class SyncRequestHandler(BaseHTTPRequestHandler):
             SELECT video_id, title, channel, duration, thumbnail, position_seconds, watched_at 
             FROM watched_videos 
             ORDER BY watched_at DESC 
-            LIMIT 500
+            LIMIT 2000
         """).fetchall()
         fav_rows = conn.execute("SELECT video_id, title, channel, added_at FROM favorites ORDER BY added_at DESC").fetchall()
+        wl_rows = conn.execute("SELECT video_id, title, channel, duration, thumbnail, added_at FROM watch_later ORDER BY added_at DESC").fetchall()
         disliked_rows = conn.execute("SELECT video_id FROM disliked_videos").fetchall()
         disliked_channel_rows = conn.execute("SELECT channel_name FROM disliked_channels").fetchall()
 
@@ -217,6 +248,19 @@ class SyncRequestHandler(BaseHTTPRequestHandler):
                 seen_subs.add(clean_ch.lower())
                 subscribed_list.append(clean_ch)
 
+        watch_later_list = [
+            {
+                "video_id": r["video_id"],
+                "id": r["video_id"],
+                "videoId": r["video_id"],
+                "title": r["title"] or "",
+                "channel": r["channel"] or "",
+                "duration": r["duration"] or "",
+                "thumbnail": r["thumbnail"] or "",
+                "added_at": r["added_at"]
+            } for r in wl_rows
+        ]
+
         return {
             "success": True,
             "watched": watched_list,
@@ -224,6 +268,9 @@ class SyncRequestHandler(BaseHTTPRequestHandler):
             "watchedIds": [r["video_id"] for r in watched_rows],
             "favorites": favorite_ids,
             "favoriteDetails": favorites_list,
+            "watch_later": watch_later_list,
+            "watchLater": watch_later_list,
+            "watchLaterIds": [r["video_id"] for r in wl_rows],
             "disliked_videos": disliked_ids,
             "dislikedIds": disliked_ids,
             "disliked_channels": disliked_channels,
@@ -296,19 +343,21 @@ class SyncRequestHandler(BaseHTTPRequestHandler):
             duration = req_data.get("duration", "") or req_data.get("durationText", "")
             thumbnail = req_data.get("thumbnail", "") or req_data.get("thumbnailUrl", "")
             pos = int(req_data.get("position", req_data.get("positionSeconds", 0)))
+            now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+            watched_at_str = normalize_watched_at(req_data.get("watched_at") or req_data.get("watchedAt")) or now_str
 
             with get_db() as conn:
                 conn.execute("""
                     INSERT INTO watched_videos (video_id, title, channel, duration, thumbnail, position_seconds, watched_at)
-                    VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(video_id) DO UPDATE SET
                         title = CASE WHEN excluded.title != '' THEN excluded.title ELSE watched_videos.title END,
                         channel = CASE WHEN excluded.channel != '' THEN excluded.channel ELSE watched_videos.channel END,
                         duration = CASE WHEN excluded.duration != '' THEN excluded.duration ELSE watched_videos.duration END,
                         thumbnail = CASE WHEN excluded.thumbnail != '' THEN excluded.thumbnail ELSE watched_videos.thumbnail END,
-                        position_seconds = excluded.position_seconds,
-                        watched_at = CURRENT_TIMESTAMP
-                """, (str(vid), title, channel, duration, thumbnail, pos))
+                        position_seconds = CASE WHEN excluded.position_seconds > 0 THEN MAX(excluded.position_seconds, watched_videos.position_seconds) ELSE watched_videos.position_seconds END,
+                        watched_at = MAX(watched_videos.watched_at, excluded.watched_at)
+                """, (str(vid), title, channel, duration, thumbnail, pos, watched_at_str))
                 conn.commit()
 
             self._set_headers(200)
@@ -331,13 +380,20 @@ class SyncRequestHandler(BaseHTTPRequestHandler):
                             channel = w.get("channel", "") or w.get("channelTitle", "")
                             dur = w.get("duration", "") or w.get("durationText", "")
                             thumb = w.get("thumbnail", "") or w.get("thumbnailUrl", "")
+                            now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+                            parsed_wat = normalize_watched_at(w.get("watched_at") or w.get("watchedAt"))
+                            insert_wat = parsed_wat or now_str
                             conn.execute("""
                                 INSERT INTO watched_videos (video_id, title, channel, duration, thumbnail, position_seconds, watched_at)
-                                VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                                VALUES (?, ?, ?, ?, ?, ?, ?)
                                 ON CONFLICT(video_id) DO UPDATE SET
-                                    position_seconds = CASE WHEN excluded.position_seconds > 0 THEN excluded.position_seconds ELSE watched_videos.position_seconds END,
-                                    watched_at = CURRENT_TIMESTAMP
-                            """, (str(w_id), title, channel, dur, thumb, pos))
+                                    title = CASE WHEN excluded.title != '' THEN excluded.title ELSE watched_videos.title END,
+                                    channel = CASE WHEN excluded.channel != '' THEN excluded.channel ELSE watched_videos.channel END,
+                                    duration = CASE WHEN excluded.duration != '' THEN excluded.duration ELSE watched_videos.duration END,
+                                    thumbnail = CASE WHEN excluded.thumbnail != '' THEN excluded.thumbnail ELSE watched_videos.thumbnail END,
+                                    position_seconds = CASE WHEN excluded.position_seconds > 0 THEN MAX(excluded.position_seconds, watched_videos.position_seconds) ELSE watched_videos.position_seconds END,
+                                    watched_at = CASE WHEN ? != '' THEN MAX(watched_videos.watched_at, excluded.watched_at) ELSE watched_videos.watched_at END
+                            """, (str(w_id), title, channel, dur, thumb, pos, insert_wat, parsed_wat))
                     elif isinstance(w, str) and w.strip():
                         conn.execute("""
                             INSERT INTO watched_videos (video_id, title, channel, duration, thumbnail, position_seconds, watched_at)
@@ -365,6 +421,29 @@ class SyncRequestHandler(BaseHTTPRequestHandler):
                                 VALUES (?, ?, ?)
                                 ON CONFLICT(video_id) DO NOTHING
                             """, (str(f_id), f.get("title", ""), f.get("channel", "")))
+
+                client_watch_later = req_data.get("watch_later") or req_data.get("watchLater") or []
+                for wl in client_watch_later:
+                    if isinstance(wl, str) and wl.strip():
+                        conn.execute("INSERT INTO watch_later (video_id, title, channel, duration, thumbnail) VALUES (?, '', '', '', '') ON CONFLICT(video_id) DO NOTHING", (wl.strip(),))
+                    elif isinstance(wl, dict):
+                        wl_id = wl.get("video_id") or wl.get("id") or wl.get("videoId") or wl.get("youtubeId")
+                        if wl_id:
+                            conn.execute("""
+                                INSERT INTO watch_later (video_id, title, channel, duration, thumbnail)
+                                VALUES (?, ?, ?, ?, ?)
+                                ON CONFLICT(video_id) DO UPDATE SET
+                                    title = CASE WHEN excluded.title != '' THEN excluded.title ELSE watch_later.title END,
+                                    channel = CASE WHEN excluded.channel != '' THEN excluded.channel ELSE watch_later.channel END,
+                                    duration = CASE WHEN excluded.duration != '' THEN excluded.duration ELSE watch_later.duration END,
+                                    thumbnail = CASE WHEN excluded.thumbnail != '' THEN excluded.thumbnail ELSE watch_later.thumbnail END
+                            """, (
+                                str(wl_id),
+                                wl.get("title", ""),
+                                wl.get("channel", "") or wl.get("channelTitle", ""),
+                                wl.get("duration", "") or wl.get("durationText", ""),
+                                wl.get("thumbnail", "") or wl.get("thumbnailUrl", ""),
+                            ))
 
                 client_subscribed = req_data.get("subscribed_channels") or req_data.get("subscribedChannels") or []
                 for s in client_subscribed:

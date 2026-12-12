@@ -433,33 +433,40 @@
                                     <!-- 📅 Upload Date Filter -->
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,2,14,2">
                                         <TextBlock Text="📅 Date:" Foreground="{StaticResource TextSecondary}" FontSize="12" VerticalAlignment="Center" Margin="0,0,6,0"/>
-                                        <ComboBox x:Name="DateFilterCombo" Width="115" Height="26" Style="{StaticResource ModernComboBoxStyle}" SelectionChanged="FilterOrSort_Changed">
+                                        <ComboBox x:Name="DateFilterCombo" Width="118" Height="26" Style="{StaticResource ModernComboBoxStyle}" SelectionChanged="FilterOrSort_Changed">
                                             <ComboBoxItem Content="Any Time" IsSelected="True" Tag=""/>
                                             <ComboBoxItem Content="Last Hour" Tag="hour"/>
                                             <ComboBoxItem Content="Today" Tag="today"/>
                                             <ComboBoxItem Content="This Week" Tag="week"/>
                                             <ComboBoxItem Content="This Month" Tag="month"/>
+                                            <ComboBoxItem Content="This Year" Tag="year"/>
                                         </ComboBox>
                                     </StackPanel>
 
                                     <!-- ⏱️ Duration Filter -->
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,2,14,2">
                                         <TextBlock Text="⏱️ Length:" Foreground="{StaticResource TextSecondary}" FontSize="12" VerticalAlignment="Center" Margin="0,0,6,0"/>
-                                        <ComboBox x:Name="DurationFilterCombo" Width="125" Height="26" Style="{StaticResource ModernComboBoxStyle}" SelectionChanged="FilterOrSort_Changed">
+                                        <ComboBox x:Name="DurationFilterCombo" Width="140" Height="26" Style="{StaticResource ModernComboBoxStyle}" SelectionChanged="FilterOrSort_Changed">
                                             <ComboBoxItem Content="Any Duration" IsSelected="True" Tag=""/>
-                                            <ComboBoxItem Content="&lt; 4 min (Short)" Tag="short"/>
-                                            <ComboBoxItem Content="4 - 20 min (Med)" Tag="medium"/>
-                                            <ComboBoxItem Content="&gt; 20 min (Long)" Tag="long"/>
+                                            <ComboBoxItem Content="Shorts (&lt; 1 min)" Tag="shorts"/>
+                                            <ComboBoxItem Content="Under 4 min" Tag="short"/>
+                                            <ComboBoxItem Content="4 - 20 min" Tag="medium"/>
+                                            <ComboBoxItem Content="Over 20 min" Tag="long"/>
+                                            <ComboBoxItem Content="🔴 Live Only" Tag="live"/>
                                         </ComboBox>
                                     </StackPanel>
 
                                     <!-- ⚡ Sort By Filter -->
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,2,14,2">
                                         <TextBlock Text="⚡ Sort:" Foreground="{StaticResource TextSecondary}" FontSize="12" VerticalAlignment="Center" Margin="0,0,6,0"/>
-                                        <ComboBox x:Name="SortByFilterCombo" Width="120" Height="26" Style="{StaticResource ModernComboBoxStyle}" SelectionChanged="FilterOrSort_Changed">
-                                            <ComboBoxItem Content="Relevance" Tag=""/>
-                                            <ComboBoxItem Content="Newest First" IsSelected="True" Tag="latest"/>
-                                            <ComboBoxItem Content="Most Viewed" Tag="views"/>
+                                        <ComboBox x:Name="SortByFilterCombo" Width="165" Height="26" Style="{StaticResource ModernComboBoxStyle}" SelectionChanged="FilterOrSort_Changed">
+                                            <ComboBoxItem Content="Relevance / Recommended" Tag=""/>
+                                            <ComboBoxItem Content="Upload Date (Newest)" IsSelected="True" Tag="latest"/>
+                                            <ComboBoxItem Content="View Count (Most Popular)" Tag="views"/>
+                                            <ComboBoxItem Content="Oldest First" Tag="oldest"/>
+                                            <ComboBoxItem Content="Duration (Longest)" Tag="longest"/>
+                                            <ComboBoxItem Content="Duration (Shortest)" Tag="shortest"/>
+                                            <ComboBoxItem Content="Rating (Top Rated)" Tag="rating"/>
                                         </ComboBox>
                                     </StackPanel>
 
@@ -552,8 +559,9 @@
                                                     </Grid.RowDefinitions>
 
                                                     <!-- Thumbnail Image -->
-                                                    <Border Grid.Row="0" CornerRadius="12,12,0,0" ClipToBounds="True">
+                                                    <Border Grid.Row="0" CornerRadius="12,12,0,0" Background="#121215" ClipToBounds="True">
                                                         <Grid>
+                                                            <TextBlock Text="🎬" FontSize="34" Opacity="0.35" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="{Binding LocalPlaceholderVisibility}"/>
                                                             <Image Source="{Binding ThumbnailUrl}" Stretch="UniformToFill"/>
                                                             <!-- Published / Recency Timestamp Badge (Top Left) -->
                                                             <Border Background="#E60A0A0E" BorderBrush="#33FFFFFF" BorderThickness="1" CornerRadius="5" Padding="6,2" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="7" Visibility="{Binding TimestampVisibility}">
@@ -561,6 +569,10 @@
                                                                     <TextBlock Text="🕒 " FontSize="9" VerticalAlignment="Center"/>
                                                                     <TextBlock Text="{Binding DisplayTimestamp}" Foreground="{StaticResource AccentGold}" FontSize="10.5" FontWeight="Bold" VerticalAlignment="Center"/>
                                                                 </StackPanel>
+                                                            </Border>
+                                                            <!-- Local Library Match Badge (Top Right) -->
+                                                            <Border Background="{Binding LibraryBadgeBackground}" BorderBrush="{Binding LibraryBadgeBorder}" BorderThickness="1" CornerRadius="5" Padding="6,2" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="7" Visibility="{Binding LibraryBadgeVisibility}" ToolTip="{Binding LibraryMatchTooltip}">
+                                                                <TextBlock Text="{Binding LibraryBadgeText}" Foreground="{Binding LibraryBadgeForeground}" FontSize="10" FontWeight="Bold" VerticalAlignment="Center"/>
                                                             </Border>
                                                             <!-- Duration Badge -->
                                                             <Border Background="#CC000000" CornerRadius="4" Padding="5,2" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="8">
@@ -900,27 +912,30 @@
                                         <ColumnDefinition Width="*"/>
                                         <ColumnDefinition Width="Auto"/>
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock x:Name="PlayerCurrentTimeText" Text="0:00" Foreground="{StaticResource AccentGold}" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                    <TextBlock x:Name="PlayerCurrentTimeText" Grid.Column="0" Text="0:00" Foreground="{StaticResource AccentGold}" FontSize="11.5" FontWeight="SemiBold" MinWidth="44" TextAlignment="Right" VerticalAlignment="Center" Margin="0,0,10,0"/>
 
                                     <!-- Scrubber Track & Segment Canvas -->
-                                    <Grid Grid.Column="1" Height="18" VerticalAlignment="Center" Cursor="Hand" SizeChanged="ScrubberGrid_SizeChanged">
+                                    <Grid x:Name="ScrubberTrackGrid" Grid.Column="1" Height="20" Background="Transparent" VerticalAlignment="Center" Cursor="Hand"
+                                          SizeChanged="ScrubberGrid_SizeChanged"
+                                          MouseLeftButtonDown="ScrubberTrack_MouseLeftButtonDown"
+                                          MouseMove="ScrubberTrack_MouseMove"
+                                          MouseLeftButtonUp="ScrubberTrack_MouseLeftButtonUp"
+                                          LostMouseCapture="ScrubberTrack_LostMouseCapture">
                                         <!-- Background Bar -->
-                                        <Border Height="4" Background="#33FFFFFF" CornerRadius="2" VerticalAlignment="Center"/>
+                                        <Border Height="5" Background="#33FFFFFF" CornerRadius="2.5" VerticalAlignment="Center" IsHitTestVisible="False"/>
                                         <!-- SponsorBlock Visual Segments Canvas -->
-                                        <Canvas x:Name="SponsorBlockCanvas" Height="4" VerticalAlignment="Center" IsHitTestVisible="False"/>
+                                        <Canvas x:Name="SponsorBlockCanvas" Height="5" VerticalAlignment="Center" IsHitTestVisible="False"/>
                                         <!-- Video Chapter Ticks Canvas -->
-                                        <Canvas x:Name="ChapterTicksCanvas" Height="6" VerticalAlignment="Center" IsHitTestVisible="False"/>
+                                        <Canvas x:Name="ChapterTicksCanvas" Height="7" VerticalAlignment="Center" IsHitTestVisible="False"/>
                                         <!-- Progress Bar -->
-                                        <ProgressBar x:Name="PlayerProgressBar" Height="4" Minimum="0" Maximum="100" Value="0" Foreground="#E62117" Background="Transparent" BorderThickness="0" VerticalAlignment="Center" IsHitTestVisible="False"/>
-                                        <!-- Interactive Slider overlay for dragging and scrubbing -->
-                                        <Slider x:Name="PlayerScrubberSlider" Minimum="0" Maximum="100" Value="0" VerticalAlignment="Center"
-                                                Opacity="0.01" Cursor="Hand"
-                                                PreviewMouseDown="PlayerScrubber_PreviewMouseDown"
-                                                PreviewMouseUp="PlayerScrubber_PreviewMouseUp"
-                                                ValueChanged="PlayerScrubber_ValueChanged"/>
+                                        <ProgressBar x:Name="PlayerProgressBar" Height="5" Minimum="0" Maximum="100" Value="0" Foreground="#E62117" Background="Transparent" BorderThickness="0" VerticalAlignment="Center" IsHitTestVisible="False"/>
+                                        <!-- Scrubber Thumb Overlay -->
+                                        <Canvas x:Name="ScrubberThumbCanvas" Height="20" VerticalAlignment="Center" IsHitTestVisible="False">
+                                            <Ellipse x:Name="ScrubberThumb" Width="12" Height="12" Fill="#FFFFFF" Stroke="#E62117" StrokeThickness="2" Canvas.Left="-6" Canvas.Top="4"/>
+                                        </Canvas>
                                     </Grid>
 
-                                    <TextBlock x:Name="PlayerDurationText" Text="0:00" Foreground="{StaticResource TextSecondary}" FontSize="11" VerticalAlignment="Center" Margin="10,0,0,0"/>
+                                    <TextBlock x:Name="PlayerDurationText" Grid.Column="2" Text="0:00" Foreground="{StaticResource TextSecondary}" FontSize="11.5" FontWeight="SemiBold" MinWidth="44" TextAlignment="Left" VerticalAlignment="Center" Margin="10,0,0,0"/>
                                 </Grid>
 
                                 <!-- Row 1: Left video info & Right utility buttons -->
@@ -939,6 +954,7 @@
                                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,14,0">
                                             <Button Content="-10s" Style="{StaticResource GlassButton}" ToolTip="Seek Back 10s (J)" FontSize="11" Padding="6,4" Margin="0,0,3,0" Click="SeekMinus10_Click"/>
                                             <Button Content="-5s" Style="{StaticResource GlassButton}" ToolTip="Seek Back 5s (Left)" FontSize="11" Padding="6,4" Margin="0,0,3,0" Click="SeekMinus5_Click"/>
+                                            <Button x:Name="PlayPauseBtn" Content="⏸" Style="{StaticResource IconActionButton}" Width="30" Height="28" FontSize="12" Margin="0,0,3,0" ToolTip="Play / Pause (Space / K)" Click="PlayPauseBtn_Click"/>
                                             <Button Content="+5s" Style="{StaticResource GlassButton}" ToolTip="Seek Forward 5s (Right)" FontSize="11" Padding="6,4" Margin="0,0,3,0" Click="SeekPlus5_Click"/>
                                             <Button Content="+10s" Style="{StaticResource GlassButton}" ToolTip="Seek Forward 10s (L)" FontSize="11" Padding="6,4" Margin="0,0,8,0" Click="SeekPlus10_Click"/>
                                         </StackPanel>
@@ -1282,6 +1298,11 @@
                                     </StackPanel>
                                     <Button Content="✕" Style="{StaticResource IconActionButton}" Width="22" Height="22" HorizontalAlignment="Right" Click="CloseDownloadPopup_Click"/>
                                 </Grid>
+
+                                <!-- Duplicate / Already-in-Library Notice -->
+                                <Border x:Name="DownloadDuplicateBanner" Visibility="Collapsed" Background="#1E190C" BorderBrush="#F59E0B" BorderThickness="1" CornerRadius="10" Padding="10,8" Margin="0,0,0,10">
+                                    <TextBlock x:Name="DownloadDuplicateBannerText" Foreground="#FCD34D" FontSize="11" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                                </Border>
 
                                 <!-- Option 1: Video MP4 -->
                                 <Button Style="{StaticResource GlassButton}" Padding="12,10" Margin="0,0,0,8" HorizontalContentAlignment="Left" Click="DownloadMp4Choice_Click">

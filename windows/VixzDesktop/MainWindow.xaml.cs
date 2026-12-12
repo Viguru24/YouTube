@@ -275,6 +275,17 @@ namespace VixzDesktop
         var startSec = parseFloat(urlParams.get('t') || '0') || 0;
         var preferredQuality = urlParams.get('vq') || 'hd1080';
         var _fallbackFired = false; // guard: only one fallback message per video load
+        var _lastReportedDur = 0;
+
+        function reportDurationIfReady() {
+            try {
+                var dur = getDuration();
+                if (dur > 0 && Math.abs(dur - _lastReportedDur) > 0.4 && window.chrome && window.chrome.webview) {
+                    _lastReportedDur = dur;
+                    window.chrome.webview.postMessage('DUR:' + dur.toFixed(1));
+                }
+            } catch(e) {}
+        }
 
         function applyHighQuality() {
             try {
@@ -298,7 +309,7 @@ namespace VixzDesktop
                     playerVars: {
                         'autoplay': 1,
                         'playsinline': 1,
-                        'controls': 1,
+                        'controls': 0,
                         'rel': 0,
                         'fs': 1,
                         'modestbranding': 1,
@@ -313,13 +324,14 @@ namespace VixzDesktop
                     events: {
                         'onReady': function(e) {
                             try { e.target.unMute(); } catch(err) {}
+                            reportDurationIfReady();
                             if (startSec > 3) {
                                 try { e.target.seekTo(startSec, true); } catch(err) {}
                             }
                             applyHighQuality();
                             try { e.target.playVideo(); } catch(err) {}
-                            setTimeout(function() { try { e.target.unMute(); applyHighQuality(); e.target.playVideo(); } catch(err) {} }, 250);
-                            setTimeout(function() { try { e.target.unMute(); applyHighQuality(); if (e.target.getPlayerState() !== 1) e.target.playVideo(); } catch(err) {} }, 750);
+                            setTimeout(function() { try { e.target.unMute(); applyHighQuality(); e.target.playVideo(); reportDurationIfReady(); } catch(err) {} }, 250);
+                            setTimeout(function() { try { e.target.unMute(); applyHighQuality(); if (e.target.getPlayerState() !== 1) e.target.playVideo(); reportDurationIfReady(); } catch(err) {} }, 750);
                             setTimeout(applyHighQuality, 1500);
                             setTimeout(applyHighQuality, 3000);
                             // Detect unstarted/blocked video (age-gate or sign-in wall): if still unstarted (-1) after 2.5s
@@ -390,7 +402,13 @@ namespace VixzDesktop
 
 
         function onPlayerStateChange(event) {
+            if (event.data === 1 || event.data === 2 || event.data === 5) {
+                reportDurationIfReady();
+            }
             if (event.data === 1) { // Playing
+                if (window.chrome && window.chrome.webview) {
+                    window.chrome.webview.postMessage('PLAY_STATE:1');
+                }
                 applyHighQuality();
                 setTimeout(applyHighQuality, 400);
                 try {
@@ -402,12 +420,29 @@ namespace VixzDesktop
                     }
                 } catch(e) {}
             }
+            if (event.data === 2) { // Paused
+                if (window.chrome && window.chrome.webview) {
+                    window.chrome.webview.postMessage('PLAY_STATE:0');
+                }
+            }
             if (event.data === 0) { // Ended
                 if (window.chrome && window.chrome.webview) {
                     window.chrome.webview.postMessage('VIDEO_ENDED');
                 }
             }
         }
+
+        // Notify WPF host of mouse movement over the WebView2 canvas (throttled)
+        var _lastMouseReport = 0;
+        document.addEventListener('mousemove', function() {
+            var now = Date.now();
+            if (now - _lastMouseReport > 400) {
+                _lastMouseReport = now;
+                if (window.chrome && window.chrome.webview) {
+                    window.chrome.webview.postMessage('USER_ACTIVITY');
+                }
+            }
+        }, { passive: true });
 
         var isLocalMode = false;
         var localVideoElement = null;
@@ -421,6 +456,7 @@ namespace VixzDesktop
 
         function loadLocalVideo(mediaUrl, seekTime, videoId) {
             isLocalMode = true;
+            _lastReportedDur = 0;
             if (videoId) currentVideoId = videoId;
             var targetSec = parseFloat(seekTime || '0') || 0;
 
@@ -443,11 +479,17 @@ namespace VixzDesktop
                 vid.style.objectFit = 'contain';
                 vid.style.backgroundColor = '#000';
                 vid.style.zIndex = '999';
-                vid.controls = true;
+                vid.style.cursor = 'pointer';
+                vid.controls = false;
                 vid.autoplay = true;
+
+                vid.addEventListener('click', function() {
+                    togglePlay();
+                });
 
                 vid.addEventListener('loadedmetadata', function() {
                     if (window.chrome && window.chrome.webview && vid.duration > 0) {
+                        _lastReportedDur = vid.duration;
                         window.chrome.webview.postMessage('DUR:' + vid.duration.toFixed(1));
                     }
                 });
@@ -455,7 +497,8 @@ namespace VixzDesktop
                 vid.addEventListener('timeupdate', function() {
                     if (window.chrome && window.chrome.webview && currentVideoId) {
                         window.chrome.webview.postMessage('POS:' + currentVideoId + ':' + vid.currentTime.toFixed(1));
-                        if (vid.duration > 0) {
+                        if (vid.duration > 0 && Math.abs(vid.duration - _lastReportedDur) > 0.4) {
+                            _lastReportedDur = vid.duration;
                             window.chrome.webview.postMessage('DUR:' + vid.duration.toFixed(1));
                         }
                     }
@@ -469,7 +512,14 @@ namespace VixzDesktop
 
                 vid.addEventListener('play', function() {
                     if (window.chrome && window.chrome.webview) {
+                        window.chrome.webview.postMessage('PLAY_STATE:1');
                         window.chrome.webview.postMessage('QUALITY:Offline MP4');
+                    }
+                });
+
+                vid.addEventListener('pause', function() {
+                    if (!vid.ended && window.chrome && window.chrome.webview) {
+                        window.chrome.webview.postMessage('PLAY_STATE:0');
                     }
                 });
 
@@ -491,6 +541,7 @@ namespace VixzDesktop
         function loadVideo(vid, seekTime, quality) {
             currentVideoId = vid;
             _fallbackFired = false; // reset for each new video load
+            _lastReportedDur = 0;
             if (quality) preferredQuality = quality;
             var targetSec = parseFloat(seekTime || '0') || 0;
 
@@ -599,15 +650,16 @@ namespace VixzDesktop
         setInterval(() => {
             try {
                 if (isLocalMode) return;
+                if (player && typeof player.getDuration === 'function') {
+                    var dur = player.getDuration();
+                    if (dur > 0 && Math.abs(dur - _lastReportedDur) > 0.4 && window.chrome && window.chrome.webview) {
+                        _lastReportedDur = dur;
+                        window.chrome.webview.postMessage('DUR:' + dur.toFixed(1));
+                    }
+                }
                 if (player && typeof player.getCurrentTime === 'function' && typeof player.getPlayerState === 'function') {
                     if (player.getPlayerState() === 1) { // Playing
                         var cur = player.getCurrentTime();
-                        if (typeof player.getDuration === 'function') {
-                            var dur = player.getDuration();
-                            if (dur > 0 && window.chrome && window.chrome.webview) {
-                                window.chrome.webview.postMessage('DUR:' + dur.toFixed(1));
-                            }
-                        }
                         if (cur >= 0 && currentVideoId && window.chrome && window.chrome.webview) {
                             window.chrome.webview.postMessage('POS:' + currentVideoId + ':' + cur.toFixed(1));
                         }
@@ -694,22 +746,41 @@ namespace VixzDesktop
         function seek(sec) {
             if (isLocalMode) {
                 var vid = getLocalVideo();
-                if (vid) vid.currentTime = Math.max(0, vid.currentTime + sec);
+                if (vid) {
+                    var target = Math.max(0, vid.currentTime + sec);
+                    vid.currentTime = target;
+                    if (window.chrome && window.chrome.webview && currentVideoId) {
+                        window.chrome.webview.postMessage('POS:' + currentVideoId + ':' + target.toFixed(1));
+                    }
+                }
                 return;
             }
             if (!player || typeof player.getCurrentTime !== 'function') return;
             var cur = player.getCurrentTime();
-            player.seekTo(cur + sec, true);
+            var target = Math.max(0, cur + sec);
+            player.seekTo(target, true);
+            if (window.chrome && window.chrome.webview && currentVideoId) {
+                window.chrome.webview.postMessage('POS:' + currentVideoId + ':' + target.toFixed(1));
+            }
         }
 
         function seekTo(sec) {
+            var target = Math.max(0, sec);
             if (isLocalMode) {
                 var vid = getLocalVideo();
-                if (vid) vid.currentTime = Math.max(0, sec);
+                if (vid) {
+                    vid.currentTime = target;
+                    if (window.chrome && window.chrome.webview && currentVideoId) {
+                        window.chrome.webview.postMessage('POS:' + currentVideoId + ':' + target.toFixed(1));
+                    }
+                }
                 return;
             }
             if (!player || typeof player.seekTo !== 'function') return;
-            player.seekTo(sec, true);
+            player.seekTo(target, true);
+            if (window.chrome && window.chrome.webview && currentVideoId) {
+                window.chrome.webview.postMessage('POS:' + currentVideoId + ':' + target.toFixed(1));
+            }
         }
 
         function toggleMute() {
@@ -730,6 +801,15 @@ namespace VixzDesktop
             }
             if (!player || typeof player.getCurrentTime !== 'function') return 0;
             return player.getCurrentTime() || 0;
+        }
+
+        function getDuration() {
+            if (isLocalMode) {
+                var vid = getLocalVideo();
+                return (vid && vid.duration > 0) ? vid.duration : 0;
+            }
+            if (!player || typeof player.getDuration !== 'function') return 0;
+            return player.getDuration() || 0;
         }
 
         async function fetchTranscript(vid) {
@@ -1123,7 +1203,7 @@ namespace VixzDesktop
                                     double.TryParse(timeStr, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out double curSec);
                                     if (VideoWebView != null)
                                     {
-                                        await VideoWebView.ExecuteScriptAsync($"loadLocalVideo('{streamUrl}', {curSec.ToString(System.Globalization.CultureInfo.InvariantCulture)}, '{vid}')");
+                                        await VideoWebView.ExecuteScriptAsync($"loadLocalVideo({System.Text.Json.JsonSerializer.Serialize(streamUrl)}, {curSec.ToString(System.Globalization.CultureInfo.InvariantCulture)}, {System.Text.Json.JsonSerializer.Serialize(vid)})");
                                     }
                                     ShowToast("🛡️ Restriction bypassed: Playing stream");
                                     return;
@@ -1192,6 +1272,26 @@ namespace VixzDesktop
                     {
                         MaximizeToggle();
                     });
+                }
+                else if (msg == "USER_ACTIVITY")
+                {
+                    Dispatcher.Invoke(() =>
+                    {
+                        if (PlayerView.Visibility == Visibility.Visible)
+                        {
+                            AnimateBottomBar(1.0);
+                            _bottomBarHideTimer?.Stop();
+                            if (!_isMouseOverBottomBar && !_isPlayerPaused)
+                            {
+                                _bottomBarHideTimer?.Start();
+                            }
+                        }
+                    });
+                }
+                else if (msg.StartsWith("PLAY_STATE:"))
+                {
+                    var isPlaying = msg.EndsWith("1");
+                    Dispatcher.Invoke(() => SetPlayerPausedState(!isPlaying));
                 }
                 else if (msg.StartsWith("DUR:"))
                 {
@@ -1320,6 +1420,15 @@ namespace VixzDesktop
         {
             try
             {
+                _popOutWindow?.ForceCloseWithoutDocking();
+                _popOutWindow = null;
+                if (VideoWebView?.CoreWebView2 != null)
+                {
+                    VideoWebView.CoreWebView2.IsMuted = true;
+                    VideoWebView.CoreWebView2.Stop();
+                    VideoWebView.CoreWebView2.Navigate("about:blank");
+                }
+                VideoWebView?.Dispose();
                 SpeechService.Instance.StopSpeaking();
                 SpeechService.Instance.StopListening();
             }

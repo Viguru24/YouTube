@@ -113,6 +113,59 @@ namespace VixzDesktop.Models
         public string RecommendationReason { get; set; } = string.Empty;
         public float AlgorithmScore { get; set; } = 0;
 
+        private string _libraryBadgeText = string.Empty;
+        private string _libraryMatchTooltip = string.Empty;
+        private bool _isSimilarLibraryMatch = false;
+
+        public string LibraryBadgeText
+        {
+            get => _libraryBadgeText;
+            set
+            {
+                if (_libraryBadgeText != value)
+                {
+                    _libraryBadgeText = value;
+                    OnPropertyChanged();
+                    OnPropertyChanged(nameof(LibraryBadgeVisibility));
+                }
+            }
+        }
+
+        public string LibraryMatchTooltip
+        {
+            get => _libraryMatchTooltip;
+            set
+            {
+                if (_libraryMatchTooltip != value)
+                {
+                    _libraryMatchTooltip = value;
+                    OnPropertyChanged();
+                }
+            }
+        }
+
+        public bool IsSimilarLibraryMatch
+        {
+            get => _isSimilarLibraryMatch;
+            set
+            {
+                if (_isSimilarLibraryMatch != value)
+                {
+                    _isSimilarLibraryMatch = value;
+                    OnPropertyChanged();
+                    OnPropertyChanged(nameof(LibraryBadgeBackground));
+                    OnPropertyChanged(nameof(LibraryBadgeBorder));
+                    OnPropertyChanged(nameof(LibraryBadgeForeground));
+                }
+            }
+        }
+
+        public Visibility LibraryBadgeVisibility => !string.IsNullOrWhiteSpace(LibraryBadgeText) ? Visibility.Visible : Visibility.Collapsed;
+        public string LibraryBadgeBackground => IsSimilarLibraryMatch ? "#E62B200B" : "#E60F2920";
+        public string LibraryBadgeBorder => IsSimilarLibraryMatch ? "#F59E0B" : "#10B981";
+        public string LibraryBadgeForeground => IsSimilarLibraryMatch ? "#FCD34D" : "#34D399";
+        public Visibility LocalPlaceholderVisibility => string.IsNullOrWhiteSpace(ThumbnailUrl) ? Visibility.Visible : Visibility.Collapsed;
+
         public string SubtitleText
         {
             get
@@ -181,6 +234,11 @@ namespace VixzDesktop.Models
         {
             if (string.IsNullOrWhiteSpace(raw)) return "";
             var clean = raw.Replace('\u00A0', ' ').Trim();
+
+            if (Regex.IsMatch(clean, @"\b\d+(?:\.\d+)?\s*(?:B|KB|MB|GB)\b", RegexOptions.IgnoreCase))
+            {
+                return clean;
+            }
 
             // Already in compact format: e.g. "1.2M views", "450K views", "12B views", "LIVE"
             if (Regex.IsMatch(clean, @"\b\d+(?:\.\d+)?\s*[KMB]\b", RegexOptions.IgnoreCase))

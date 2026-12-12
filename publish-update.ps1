@@ -8,7 +8,7 @@ param(
     [switch]$RollbackToStable
 )
 
-$AdminKey = "test_secret_4666"
+$AdminKey = if ($env:OTA_ADMIN_KEY) { $env:OTA_ADMIN_KEY } elseif ($env:KIN_TRACKER_ADMIN_KEY) { $env:KIN_TRACKER_ADMIN_KEY } else { "" }
 $AppSlug = "youtube"
 $UploadUrl = "https://api.cosmowhisper.com/updates/$AppSlug/upload"
 $StableDir = Join-Path $PSScriptRoot "release\stable"

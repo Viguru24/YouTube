@@ -375,13 +375,36 @@ namespace VixzDesktop
 
         private DispatcherTimer? _bottomBarHideTimer;
         private bool _isMouseOverBottomBar = false;
+        private bool _isPlayerPaused = false;
+
+        public void SetPlayerPausedState(bool isPaused)
+        {
+            _isPlayerPaused = isPaused;
+            if (PlayPauseBtn != null)
+            {
+                PlayPauseBtn.Content = isPaused ? "▶" : "⏸";
+            }
+            if (isPaused)
+            {
+                _bottomBarHideTimer?.Stop();
+                AnimateBottomBar(1.0);
+            }
+            else
+            {
+                _bottomBarHideTimer?.Stop();
+                if (!_isMouseOverBottomBar)
+                {
+                    _bottomBarHideTimer?.Start();
+                }
+            }
+        }
 
         private void SetupBottomBarAutoFade()
         {
             _bottomBarHideTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1.5) };
             _bottomBarHideTimer.Tick += (s, e) =>
             {
-                if (PlayerView.Visibility == Visibility.Visible && !_isMouseOverBottomBar)
+                if (PlayerView.Visibility == Visibility.Visible && !_isMouseOverBottomBar && !_isPlayerPaused)
                 {
                     // If any popup is open, don't hide the bar
                     if ((SharePopup != null && SharePopup.IsOpen) ||
@@ -405,7 +428,7 @@ namespace VixzDesktop
             {
                 AnimateBottomBar(1.0);
                 _bottomBarHideTimer?.Stop();
-                if (!_isMouseOverBottomBar)
+                if (!_isMouseOverBottomBar && !_isPlayerPaused)
                 {
                     _bottomBarHideTimer?.Start();
                 }
@@ -423,7 +446,10 @@ namespace VixzDesktop
         {
             _isMouseOverBottomBar = false;
             _bottomBarHideTimer?.Stop();
-            _bottomBarHideTimer?.Start();
+            if (!_isPlayerPaused)
+            {
+                _bottomBarHideTimer?.Start();
+            }
         }
 
         private void AnimateBottomBar(double targetOpacity)

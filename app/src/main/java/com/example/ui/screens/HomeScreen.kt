@@ -67,6 +67,7 @@ import com.example.ui.theme.YouTubeRed
 fun HomeScreen(
     videos: List<VideoEntity>,
     historyVideos: List<VideoEntity>,
+    watchLaterVideos: List<VideoEntity> = emptyList(),
     watchedVideoIds: Set<String> = emptySet(),
     categories: List<PlaylistCategoryEntity>,
     selectedCategory: String,
@@ -188,12 +189,7 @@ fun HomeScreen(
     // Unified Sort & Filters state: searchSortOption (from ViewModel) is the single source of truth for Feed & Search
     val normalizedSort = com.example.data.remote.YouTubeLiveSearchService.normalizeSortOption(searchSortOption)
     var showFilterBar by remember { mutableStateOf(false) }
-    var isFilterPanelCollapsedInSearch by remember { mutableStateOf(false) }
-    LaunchedEffect(searchQuery) {
-        if (searchQuery.isNotEmpty()) {
-            isFilterPanelCollapsedInSearch = false
-        }
-    }
+    var isFilterPanelCollapsedInSearch by remember { mutableStateOf(true) }
     val isSortFiltersPanelVisible = if (searchQuery.isNotEmpty()) !isFilterPanelCollapsedInSearch else showFilterBar
     val timeFilterOptions = listOf("Any Time", "Last Hour", "Today", "This Week", "This Month", "This Year")
     val lengthFilterOptions = listOf(
@@ -1041,312 +1037,258 @@ fun HomeScreen(
                     "⭐ Recommended" to "Relevance"
                 )
 
+                var showLengthMenu by remember { mutableStateOf(false) }
+                var showDateMenu by remember { mutableStateOf(false) }
+                var showTypeMenu by remember { mutableStateOf(false) }
+
+                val currentLengthLabel = lengthFilterOptions.firstOrNull { (_, durKey) ->
+                    if (durKey == "Any Duration") isDefaultDuration
+                    else selectedDurationFilter.equals(durKey, ignoreCase = true)
+                }?.first ?: "Any Length"
+                val currentTypeLabel = typeFilterOptions.firstOrNull { (_, typKey) ->
+                    typKey.equals(selectedTypeFilter, ignoreCase = true)
+                }?.first ?: "All"
+
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(10.dp),
                     color = Color(0xFF121215),
                     border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.08f)),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                        .padding(horizontal = 10.dp, vertical = 2.dp)
                         .testTag("unified_sort_filters_panel")
                 ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 8.dp)
+                            .padding(vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
-                        // Unified Header Row: Sort & Filters + active count badge + single Reset + Done
+                        // Row 1: Primary Sort Chips + Reset / Close
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                                .padding(end = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            LazyRow(
+                                contentPadding = PaddingValues(start = 10.dp, end = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Tune,
-                                    contentDescription = null,
-                                    tint = YouTubeRed,
-                                    modifier = Modifier.size(15.dp)
-                                )
+                                items(unifiedSortOptions) { (label, sortKey) ->
+                                    val isSelected = normalizedSort == sortKey
+                                    FilterChip(
+                                        selected = isSelected,
+                                        onClick = {
+                                            applySortOption(sortKey)
+                                            dismissKeyboard()
+                                        },
+                                        label = {
+                                            Text(
+                                                text = label,
+                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                                fontSize = 11.sp
+                                            )
+                                        },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = YouTubeRed,
+                                            selectedLabelColor = Color.White,
+                                            containerColor = Color(0xFF1C1C20),
+                                            labelColor = Color(0xFFD4D4D8)
+                                        ),
+                                        border = FilterChipDefaults.filterChipBorder(
+                                            enabled = true,
+                                            selected = isSelected,
+                                            borderColor = Color(0xFF2E2E34),
+                                            selectedBorderColor = YouTubeRed,
+                                            borderWidth = 1.dp,
+                                            selectedBorderWidth = 1.dp
+                                        ),
+                                        modifier = Modifier
+                                            .height(28.dp)
+                                            .testTag("search_sort_chip_$sortKey")
+                                    )
+                                }
+                            }
+                            if (hasActiveFilter) {
                                 Text(
-                                    text = "Sort & Filters",
-                                    fontSize = 13.sp,
+                                    text = "Reset",
+                                    fontSize = 11.sp,
+                                    color = YouTubeRed,
                                     fontWeight = FontWeight.Bold,
-                                    color = Color(0xFFF4F4F5)
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable { resetAllSortAndFilters() }
+                                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                                        .testTag("reset_sort_filters_btn")
                                 )
-                                if (hasActiveFilter) {
+                            }
+                            Text(
+                                text = "✕",
+                                fontSize = 12.sp,
+                                color = Color(0xFFA1A1AA),
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable {
+                                        if (searchQuery.isNotEmpty()) {
+                                            isFilterPanelCollapsedInSearch = true
+                                        } else {
+                                            showFilterBar = false
+                                        }
+                                        dismissKeyboard()
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 4.dp)
+                            )
+                        }
+
+                        // Row 2: Compact Dropdown Filter Pills (Length, Upload Date, Type)
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            item {
+                                Box {
+                                    val isActive = !isDefaultDuration
                                     Surface(
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = YouTubeRed.copy(alpha = 0.18f),
-                                        border = androidx.compose.foundation.BorderStroke(1.dp, YouTubeRed.copy(alpha = 0.45f))
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = if (isActive) YouTubeRed.copy(alpha = 0.2f) else Color(0xFF18181B),
+                                        border = androidx.compose.foundation.BorderStroke(
+                                            1.dp,
+                                            if (isActive) YouTubeRed else Color(0xFF2E2E34)
+                                        ),
+                                        modifier = Modifier
+                                            .height(28.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable { showLengthMenu = true }
                                     ) {
-                                        Text(
-                                            text = "$activeFilterCount active",
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = YouTubeRed,
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
-                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.padding(horizontal = 10.dp)
+                                        ) {
+                                            Text(
+                                                text = "⏱️ $currentLengthLabel ▾",
+                                                fontSize = 11.sp,
+                                                fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (isActive) Color.White else Color(0xFFD4D4D8)
+                                            )
+                                        }
+                                    }
+                                    DropdownMenu(
+                                        expanded = showLengthMenu,
+                                        onDismissRequest = { showLengthMenu = false }
+                                    ) {
+                                        lengthFilterOptions.forEach { (label, durKey) ->
+                                            DropdownMenuItem(
+                                                text = { Text(label, fontSize = 13.sp) },
+                                                onClick = {
+                                                    showLengthMenu = false
+                                                    onDurationFilterSelected(durKey)
+                                                    dismissKeyboard()
+                                                }
+                                            )
+                                        }
                                     }
                                 }
                             }
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                if (hasActiveFilter) {
-                                    Text(
-                                        text = "Reset",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = YouTubeRed,
-                                        fontWeight = FontWeight.Bold,
+                            item {
+                                Box {
+                                    val isActive = !selectedTimeFilter.equals("Any Time", ignoreCase = true)
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = if (isActive) YouTubeRed.copy(alpha = 0.2f) else Color(0xFF18181B),
+                                        border = androidx.compose.foundation.BorderStroke(
+                                            1.dp,
+                                            if (isActive) YouTubeRed else Color(0xFF2E2E34)
+                                        ),
                                         modifier = Modifier
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .clickable { resetAllSortAndFilters() }
-                                            .padding(horizontal = 6.dp, vertical = 3.dp)
-                                            .testTag("reset_sort_filters_btn")
-                                    )
-                                }
-                                Text(
-                                    text = "Done",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Color(0xFFD4D4D8),
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .clickable {
-                                            if (searchQuery.isNotEmpty()) {
-                                                isFilterPanelCollapsedInSearch = true
-                                            } else {
-                                                showFilterBar = false
-                                            }
-                                            dismissKeyboard()
-                                        }
-                                        .padding(horizontal = 6.dp, vertical = 3.dp)
-                                )
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(6.dp))
-
-                        // Row 1: Primary Sort Tabs (1st: Latest, 2nd: Most Viewed, then Longest/Shortest & other settings)
-                        LazyRow(
-                            contentPadding = PaddingValues(horizontal = 12.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            items(unifiedSortOptions) { (label, sortKey) ->
-                                val isSelected = normalizedSort == sortKey
-                                FilterChip(
-                                    selected = isSelected,
-                                    onClick = {
-                                        applySortOption(sortKey)
-                                        dismissKeyboard()
-                                    },
-                                    label = {
-                                        Text(
-                                            text = label,
-                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                            fontSize = 12.sp
-                                        )
-                                    },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = YouTubeRed,
-                                        selectedLabelColor = Color.White,
-                                        containerColor = Color(0xFF1C1C20),
-                                        labelColor = Color(0xFFD4D4D8)
-                                    ),
-                                    border = FilterChipDefaults.filterChipBorder(
-                                        enabled = true,
-                                        selected = isSelected,
-                                        borderColor = Color(0xFF2E2E34),
-                                        selectedBorderColor = YouTubeRed,
-                                        borderWidth = 1.dp,
-                                        selectedBorderWidth = 1.5.dp
-                                    ),
-                                    modifier = Modifier
-                                        .height(34.dp)
-                                        .testTag("search_sort_chip_$sortKey")
-                                )
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(6.dp))
-                        HorizontalDivider(color = Color.White.copy(alpha = 0.06f), modifier = Modifier.padding(horizontal = 12.dp))
-                        Spacer(modifier = Modifier.height(6.dp))
-
-                        // Row 2: Length Filter Chips (Any Length, < 4 min, 4–20 min, > 20 min)
-                        Text(
-                            text = "Length:",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color(0xFFA1A1AA),
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)
-                        )
-                        LazyRow(
-                            contentPadding = PaddingValues(horizontal = 12.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            items(lengthFilterOptions) { (label, durKey) ->
-                                val isSelected = if (durKey == "Any Duration") {
-                                    isDefaultDuration
-                                } else {
-                                    selectedDurationFilter.equals(durKey, ignoreCase = true) ||
-                                        selectedDurationFilter.equals(label, ignoreCase = true)
-                                }
-                                val isActiveNonDefault = isSelected && durKey != "Any Duration"
-                                FilterChip(
-                                    selected = isSelected,
-                                    onClick = {
-                                        onDurationFilterSelected(durKey)
-                                        dismissKeyboard()
-                                    },
-                                    label = {
-                                        Text(
-                                            text = label,
-                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                            fontSize = 12.sp
-                                        )
-                                    },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = if (isActiveNonDefault) YouTubeRed.copy(alpha = 0.22f) else Color(0xFF27272A),
-                                        selectedLabelColor = Color.White,
-                                        containerColor = Color(0xFF18181B),
-                                        labelColor = Color(0xFFA1A1AA)
-                                    ),
-                                    border = FilterChipDefaults.filterChipBorder(
-                                        enabled = true,
-                                        selected = isSelected,
-                                        borderColor = Color(0xFF27272A),
-                                        selectedBorderColor = if (isActiveNonDefault) YouTubeRed else Color(0xFF71717A),
-                                        borderWidth = 1.dp,
-                                        selectedBorderWidth = 1.5.dp
-                                    ),
-                                    modifier = Modifier
-                                        .height(32.dp)
-                                        .testTag("duration_filter_chip_$durKey")
-                                )
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(6.dp))
-
-                        // Row 3: Upload Date Filter Chips
-                        Text(
-                            text = "Upload Date:",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color(0xFFA1A1AA),
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)
-                        )
-                        LazyRow(
-                            contentPadding = PaddingValues(horizontal = 12.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            items(timeFilterOptions) { filter ->
-                                val isSelected = filter.equals(selectedTimeFilter, ignoreCase = true)
-                                val isActiveNonDefault = isSelected && !filter.equals("Any Time", ignoreCase = true)
-                                FilterChip(
-                                    selected = isSelected,
-                                    onClick = {
-                                        onTimeFilterSelected(filter)
-                                        if (selectedCategory.contains("24h", ignoreCase = true) ||
-                                            selectedCategory.contains("hour", ignoreCase = true) ||
-                                            selectedCategory.contains("week", ignoreCase = true) ||
-                                            selectedCategory.contains("month", ignoreCase = true)
+                                            .height(28.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable { showDateMenu = true }
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.padding(horizontal = 10.dp)
                                         ) {
-                                            onCategorySelected("⚡ Latest")
+                                            Text(
+                                                text = "📅 $selectedTimeFilter ▾",
+                                                fontSize = 11.sp,
+                                                fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (isActive) Color.White else Color(0xFFD4D4D8)
+                                            )
                                         }
-                                        dismissKeyboard()
-                                    },
-                                    label = {
-                                        Text(
-                                            text = filter,
-                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                            fontSize = 12.sp
-                                        )
-                                    },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = if (isActiveNonDefault) YouTubeRed.copy(alpha = 0.22f) else Color(0xFF27272A),
-                                        selectedLabelColor = Color.White,
-                                        containerColor = Color(0xFF18181B),
-                                        labelColor = Color(0xFFA1A1AA)
-                                    ),
-                                    border = FilterChipDefaults.filterChipBorder(
-                                        enabled = true,
-                                        selected = isSelected,
-                                        borderColor = Color(0xFF27272A),
-                                        selectedBorderColor = if (isActiveNonDefault) YouTubeRed else Color(0xFF71717A),
-                                        borderWidth = 1.dp,
-                                        selectedBorderWidth = 1.5.dp
-                                    ),
-                                    modifier = Modifier
-                                        .height(32.dp)
-                                        .testTag("time_filter_chip_$filter")
-                                )
+                                    }
+                                    DropdownMenu(
+                                        expanded = showDateMenu,
+                                        onDismissRequest = { showDateMenu = false }
+                                    ) {
+                                        timeFilterOptions.forEach { filter ->
+                                            DropdownMenuItem(
+                                                text = { Text(filter, fontSize = 13.sp) },
+                                                onClick = {
+                                                    showDateMenu = false
+                                                    onTimeFilterSelected(filter)
+                                                    if (selectedCategory.contains("24h", ignoreCase = true) ||
+                                                        selectedCategory.contains("hour", ignoreCase = true) ||
+                                                        selectedCategory.contains("week", ignoreCase = true) ||
+                                                        selectedCategory.contains("month", ignoreCase = true)
+                                                    ) {
+                                                        onCategorySelected("⚡ Latest")
+                                                    }
+                                                    dismissKeyboard()
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
                             }
-                        }
-
-                        Spacer(modifier = Modifier.height(6.dp))
-
-                        // Row 4: Type Filter Chips (All, Videos, Shorts, Live)
-                        Text(
-                            text = "Type:",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color(0xFFA1A1AA),
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)
-                        )
-                        LazyRow(
-                            contentPadding = PaddingValues(horizontal = 12.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            items(typeFilterOptions) { (label, typKey) ->
-                                val isSelected = typKey.equals(selectedTypeFilter, ignoreCase = true)
-                                val isActiveNonDefault = isSelected && !typKey.equals("All", ignoreCase = true)
-                                FilterChip(
-                                    selected = isSelected,
-                                    onClick = {
-                                        onTypeFilterSelected(typKey)
-                                        dismissKeyboard()
-                                    },
-                                    label = {
-                                        Text(
-                                            text = label,
-                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                            fontSize = 12.sp
-                                        )
-                                    },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = if (isActiveNonDefault) YouTubeRed.copy(alpha = 0.22f) else Color(0xFF27272A),
-                                        selectedLabelColor = Color.White,
-                                        containerColor = Color(0xFF18181B),
-                                        labelColor = Color(0xFFA1A1AA)
-                                    ),
-                                    border = FilterChipDefaults.filterChipBorder(
-                                        enabled = true,
-                                        selected = isSelected,
-                                        borderColor = Color(0xFF27272A),
-                                        selectedBorderColor = if (isActiveNonDefault) YouTubeRed else Color(0xFF71717A),
-                                        borderWidth = 1.dp,
-                                        selectedBorderWidth = 1.5.dp
-                                    ),
-                                    modifier = Modifier
-                                        .height(32.dp)
-                                        .testTag("type_filter_chip_$typKey")
-                                )
+                            item {
+                                Box {
+                                    val isActive = !selectedTypeFilter.equals("All", ignoreCase = true)
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = if (isActive) YouTubeRed.copy(alpha = 0.2f) else Color(0xFF18181B),
+                                        border = androidx.compose.foundation.BorderStroke(
+                                            1.dp,
+                                            if (isActive) YouTubeRed else Color(0xFF2E2E34)
+                                        ),
+                                        modifier = Modifier
+                                            .height(28.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable { showTypeMenu = true }
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.padding(horizontal = 10.dp)
+                                        ) {
+                                            Text(
+                                                text = "🎞️ $currentTypeLabel ▾",
+                                                fontSize = 11.sp,
+                                                fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (isActive) Color.White else Color(0xFFD4D4D8)
+                                            )
+                                        }
+                                    }
+                                    DropdownMenu(
+                                        expanded = showTypeMenu,
+                                        onDismissRequest = { showTypeMenu = false }
+                                    ) {
+                                        typeFilterOptions.forEach { (label, typKey) ->
+                                            DropdownMenuItem(
+                                                text = { Text(label, fontSize = 13.sp) },
+                                                onClick = {
+                                                    showTypeMenu = false
+                                                    onTypeFilterSelected(typKey)
+                                                    dismissKeyboard()
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -1393,6 +1335,7 @@ fun HomeScreen(
                 mutedChannelNames,
                 mutedChannels,
                 historyVideos,
+                watchLaterVideos,
                 algorithmSettings
             ) {
                 value = withContext(Dispatchers.Default) {
@@ -1444,8 +1387,9 @@ fun HomeScreen(
                     val allCandidate = (baseCandidates + videos).distinctBy { it.youtubeId }
                     allCandidate.filter { it.isFavorite && !isVideoHidden(it) }
                 } else if (selectedCategory.contains("Watch Later", ignoreCase = true)) {
-                    val allCandidate = (baseCandidates + videos).distinctBy { it.youtubeId }
-                    allCandidate.filter { it.isWatchLater && !isVideoHidden(it) }
+                    (watchLaterVideos + (baseCandidates + videos).filter { it.isWatchLater })
+                        .distinctBy { it.youtubeId }
+                        .filter { it.youtubeId !in dislikedVideoIds }
                 } else if (selectedCategory.contains("24h", ignoreCase = true) || selectedCategory.contains("24 hours", ignoreCase = true) || selectedCategory.contains("Last 24", ignoreCase = true) || selectedCategory.equals("Today", ignoreCase = true)) {
                     val allCandidate = (baseCandidates + videos).distinctBy { it.youtubeId }
                     val within24h = allCandidate
@@ -1474,7 +1418,7 @@ fun HomeScreen(
                             sec <= 604800L && !isVideoHidden(it)
                         }
                         .distinctBy { it.youtubeId }
-                    if (withinWeek.isNotEmpty()) withinWeek else allCandidate.take(25)
+                    if (withinWeek.isNotEmpty()) withinWeek else allCandidate.filter { !isVideoHidden(it) }.take(25)
                 } else if (selectedCategory.contains("month", ignoreCase = true)) {
                     val allCandidate = (baseCandidates + videos).distinctBy { it.youtubeId }
                     val withinMonth = allCandidate
@@ -1483,7 +1427,7 @@ fun HomeScreen(
                             sec <= 2592000L && !isVideoHidden(it)
                         }
                         .distinctBy { it.youtubeId }
-                    if (withinMonth.isNotEmpty()) withinMonth else allCandidate.take(25)
+                    if (withinMonth.isNotEmpty()) withinMonth else allCandidate.filter { !isVideoHidden(it) }.take(25)
                 } else if (selectedCategory.contains("Latest", ignoreCase = true) || selectedCategory == "All") {
                     val allCandidate = (baseCandidates + videos).distinctBy { it.youtubeId }
                     allCandidate.filter { !isVideoHidden(it) }

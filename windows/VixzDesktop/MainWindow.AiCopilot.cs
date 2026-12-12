@@ -398,7 +398,8 @@ namespace VixzDesktop
                 Text = "Jev is an ultra-fast (70-300ms) non-generative decision model designed for browser automation. In Vixz Desktop, it powers:\n" +
                        "• 🔐 Autonomous Google Account Chooser & Cookie Consent Bypassing\n" +
                        "• 📺 Smart Viewport / Playback Quality Arbitration\n" +
-                       "• 🎵 Autonomous Content Curator & Next-Up DJ",
+                       "• 🎵 Autonomous Content Curator & Next-Up DJ\n" +
+                       "• 🛡️ Smart Duplicate & Similar-Song Download Guard",
                 FontSize = 11.5,
                 Foreground = (System.Windows.Media.Brush)FindResource("TextSecondary"),
                 TextWrapping = TextWrapping.Wrap,

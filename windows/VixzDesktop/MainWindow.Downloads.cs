@@ -32,7 +32,337 @@ namespace VixzDesktop
             if (DownloadChoicePopup != null)
             {
                 DownloadChoicePopup.IsOpen = !DownloadChoicePopup.IsOpen;
+                if (DownloadChoicePopup.IsOpen)
+                {
+                    _ = RefreshDownloadLibraryIndicatorAsync(_currentVideo);
+                }
             }
+        }
+
+        private async Task RefreshDownloadLibraryIndicatorAsync(VideoItem? video)
+        {
+            if (video == null)
+            {
+                if (DownloadVideoBtn != null)
+                {
+                    DownloadVideoBtn.Foreground = System.Windows.Media.Brushes.White;
+                    DownloadVideoBtn.ToolTip = "Download Video / Audio (D)";
+                }
+                if (DownloadDuplicateBanner != null) DownloadDuplicateBanner.Visibility = Visibility.Collapsed;
+                return;
+            }
+
+            if (DownloadVideoBtn != null)
+            {
+                DownloadVideoBtn.Foreground = System.Windows.Media.Brushes.White;
+                DownloadVideoBtn.ToolTip = "Download Video / Audio (D)";
+            }
+            if (DownloadDuplicateBanner != null) DownloadDuplicateBanner.Visibility = Visibility.Collapsed;
+
+            try
+            {
+                var check = await DuplicateMediaDetector.AnalyzeAsync(video, useJev: false);
+                if (_currentVideo == null || !string.Equals(_currentVideo.Id, video.Id, StringComparison.OrdinalIgnoreCase))
+                    return;
+
+                if (check.HasMatches)
+                {
+                    var first = check.Matches[0];
+                    var extra = check.Matches.Count - 1;
+                    var hex = first.MatchKind == DuplicateMatchKind.Exact ? "#10B981" : "#F59E0B";
+                    if (DownloadVideoBtn != null)
+                    {
+                        DownloadVideoBtn.Foreground = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));
+                        DownloadVideoBtn.ToolTip = $"Already in library: {first.FileName} — Click for options (D)";
+                    }
+                    if (DownloadDuplicateBanner != null && DownloadDuplicateBannerText != null)
+                    {
+                        DownloadDuplicateBannerText.Text = extra > 0
+                            ? $"⚠️ Already in library: {first.FileName} (+{extra} more)"
+                            : $"⚠️ Already in library: {first.FileName}";
+                        DownloadDuplicateBanner.Visibility = Visibility.Visible;
+                    }
+                }
+            }
+            catch { }
+        }
+
+        private async Task<bool> ConfirmNotDuplicateBeforeDownloadAsync(VideoItem video, bool isVideo)
+        {
+            try
+            {
+                if (JevService.IsConfiguredAndEnabled)
+                {
+                    ShowToast("⚡ Jev checking library for duplicates...");
+                }
+
+                var check = await DuplicateMediaDetector.AnalyzeAsync(video, useJev: true);
+                if (!check.HasMatches)
+                {
+                    return true;
+                }
+
+                return ShowDuplicateGuardDialog(video, isVideo, check);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[Downloads] Duplicate guard error: {ex.Message}");
+                return true;
+            }
+        }
+
+        private bool ShowDuplicateGuardDialog(VideoItem video, bool isVideo, DuplicateCheckResult check)
+        {
+            static SolidColorBrush BrushFromHex(string hex) =>
+                new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));
+
+            var dialog = new Window
+            {
+                Title = "Vixz Duplicate Guard",
+                Owner = this,
+                WindowStartupLocation = WindowStartupLocation.CenterOwner,
+                Width = 540,
+                SizeToContent = SizeToContent.Height,
+                MaxHeight = 620,
+                ResizeMode = ResizeMode.NoResize,
+                Background = BrushFromHex("#09090B"),
+                Foreground = System.Windows.Media.Brushes.White
+            };
+
+            var root = new StackPanel { Margin = new Thickness(22, 20, 22, 20) };
+
+            // Header row + Jev / Scan pill
+            var headerGrid = new Grid { Margin = new Thickness(0, 0, 0, 8) };
+            headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var titleBlock = new TextBlock
+            {
+                Text = "⚠️ Possible Duplicate Detected",
+                FontSize = 16,
+                FontWeight = FontWeights.Bold,
+                Foreground = BrushFromHex("#F59E0B"),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            Grid.SetColumn(titleBlock, 0);
+            headerGrid.Children.Add(titleBlock);
+
+            var sourcePill = new Border
+            {
+                Background = BrushFromHex(check.UsedJev ? "#0F2920" : "#18181B"),
+                BorderBrush = BrushFromHex(check.UsedJev ? "#10B981" : "#3F3F46"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(12),
+                Padding = new Thickness(10, 4, 10, 4),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = new TextBlock
+                {
+                    Text = check.UsedJev ? "⚡ Verified by Jev" : "🔍 Library Scan",
+                    FontSize = 11,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = BrushFromHex(check.UsedJev ? "#34D399" : "#D4D4D8")
+                }
+            };
+            Grid.SetColumn(sourcePill, 1);
+            headerGrid.Children.Add(sourcePill);
+            root.Children.Add(headerGrid);
+
+            root.Children.Add(new TextBlock
+            {
+                Text = $"Incoming {(isVideo ? "MP4 video" : "MP3 audio")}: {video.Title}",
+                FontSize = 12.5,
+                Foreground = BrushFromHex("#E4E4E7"),
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 0, 0, 4)
+            });
+
+            root.Children.Add(new TextBlock
+            {
+                Text = $"Clean target name: {check.CleanIncomingName}.{(isVideo ? "mp4" : "mp3")}",
+                FontSize = 11.5,
+                Foreground = BrushFromHex("#A1A1AA"),
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 0, 0, 14)
+            });
+
+            // Scrollable match cards
+            var listPanel = new StackPanel();
+            foreach (var match in check.Matches)
+            {
+                var badgeBg = match.MatchKind switch
+                {
+                    DuplicateMatchKind.Exact => "#3B1214",
+                    DuplicateMatchKind.DifferentRendition => "#2B200B",
+                    _ => "#0F2920"
+                };
+                var badgeFg = match.MatchKind switch
+                {
+                    DuplicateMatchKind.Exact => "#F87171",
+                    DuplicateMatchKind.DifferentRendition => "#FBBF24",
+                    _ => "#34D399"
+                };
+
+                var card = new Border
+                {
+                    Background = BrushFromHex("#121215"),
+                    BorderBrush = BrushFromHex("#27272A"),
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(10),
+                    Padding = new Thickness(12, 10, 12, 10),
+                    Margin = new Thickness(0, 0, 0, 8)
+                };
+
+                var cardStack = new StackPanel();
+
+                var topRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 5) };
+                topRow.Children.Add(new Border
+                {
+                    Background = BrushFromHex(badgeBg),
+                    BorderBrush = BrushFromHex(badgeFg),
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(6),
+                    Padding = new Thickness(7, 2, 7, 2),
+                    Margin = new Thickness(0, 0, 8, 0),
+                    Child = new TextBlock
+                    {
+                        Text = match.MatchBadgeText,
+                        FontSize = 10,
+                        FontWeight = FontWeights.Bold,
+                        Foreground = BrushFromHex(badgeFg)
+                    }
+                });
+                if (!string.IsNullOrWhiteSpace(match.Extension) || !string.IsNullOrWhiteSpace(match.FileSizeText))
+                {
+                    topRow.Children.Add(new TextBlock
+                    {
+                        Text = string.IsNullOrWhiteSpace(match.FileSizeText)
+                            ? match.Extension
+                            : $"{match.Extension} • {match.FileSizeText}",
+                        FontSize = 11,
+                        Foreground = BrushFromHex("#A1A1AA"),
+                        VerticalAlignment = VerticalAlignment.Center
+                    });
+                }
+                cardStack.Children.Add(topRow);
+
+                cardStack.Children.Add(new TextBlock
+                {
+                    Text = match.FileName,
+                    FontSize = 13,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = System.Windows.Media.Brushes.White,
+                    TextWrapping = TextWrapping.Wrap
+                });
+
+                cardStack.Children.Add(new TextBlock
+                {
+                    Text = match.FilePath,
+                    FontSize = 10.5,
+                    Foreground = BrushFromHex("#71717A"),
+                    TextWrapping = TextWrapping.Wrap,
+                    Margin = new Thickness(0, 3, 0, 0)
+                });
+
+                card.Child = cardStack;
+                listPanel.Children.Add(card);
+            }
+
+            var scroll = new ScrollViewer
+            {
+                MaxHeight = 280,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                Margin = new Thickness(0, 0, 0, 16),
+                Content = listPanel
+            };
+            root.Children.Add(scroll);
+
+            // Action buttons
+            bool proceedAnyway = false;
+            var btnGrid = new Grid();
+            btnGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            btnGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            btnGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var openExistingBtn = new Button
+            {
+                Content = "📂 Open Existing",
+                Background = BrushFromHex("#27272A"),
+                Foreground = System.Windows.Media.Brushes.White,
+                BorderBrush = BrushFromHex("#3F3F46"),
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(12, 8, 12, 8),
+                FontSize = 12,
+                FontWeight = FontWeights.SemiBold,
+                HorizontalAlignment = HorizontalAlignment.Left,
+                Cursor = Cursors.Hand
+            };
+            openExistingBtn.Click += (s, ev) =>
+            {
+                var firstPath = check.Matches.FirstOrDefault()?.FilePath;
+                if (!string.IsNullOrWhiteSpace(firstPath))
+                {
+                    try
+                    {
+                        var arg = File.Exists(firstPath) ? $"/select,\"{firstPath}\"" : $"\"{Path.GetDirectoryName(firstPath) ?? DownloadService.GetDownloadsFolder()}\"";
+                        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                        {
+                            FileName = "explorer.exe",
+                            Arguments = arg,
+                            UseShellExecute = true
+                        });
+                    }
+                    catch { }
+                }
+            };
+            Grid.SetColumn(openExistingBtn, 0);
+            btnGrid.Children.Add(openExistingBtn);
+
+            var downloadAnywayBtn = new Button
+            {
+                Content = "Download Anyway",
+                Background = BrushFromHex("#18181B"),
+                Foreground = BrushFromHex("#F59E0B"),
+                BorderBrush = BrushFromHex("#3F3F46"),
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(14, 8, 14, 8),
+                Margin = new Thickness(0, 0, 8, 0),
+                FontSize = 12,
+                FontWeight = FontWeights.SemiBold,
+                Cursor = Cursors.Hand
+            };
+            downloadAnywayBtn.Click += (s, ev) =>
+            {
+                proceedAnyway = true;
+                dialog.Close();
+            };
+            Grid.SetColumn(downloadAnywayBtn, 1);
+            btnGrid.Children.Add(downloadAnywayBtn);
+
+            var cancelBtn = new Button
+            {
+                Content = "Cancel (Keep Existing)",
+                IsDefault = true,
+                IsCancel = true,
+                Background = BrushFromHex("#10B981"),
+                Foreground = BrushFromHex("#09090B"),
+                BorderThickness = new Thickness(0),
+                Padding = new Thickness(16, 8, 16, 8),
+                FontSize = 12,
+                FontWeight = FontWeights.Bold,
+                Cursor = Cursors.Hand
+            };
+            cancelBtn.Click += (s, ev) =>
+            {
+                proceedAnyway = false;
+                dialog.Close();
+            };
+            Grid.SetColumn(cancelBtn, 2);
+            btnGrid.Children.Add(cancelBtn);
+
+            root.Children.Add(btnGrid);
+            dialog.Content = root;
+            dialog.ShowDialog();
+            return proceedAnyway;
         }
 
         private void CloseDownloadPopup_Click(object sender, RoutedEventArgs e)
@@ -88,6 +418,11 @@ namespace VixzDesktop
                 ShowToast("⚠️ No video is currently playing");
                 return;
             }
+            if (!await ConfirmNotDuplicateBeforeDownloadAsync(_currentVideo, isVideo: true))
+            {
+                ShowToast("🛡️ Download skipped (already in library)");
+                return;
+            }
             var cookiePath = await ExportWebViewCookiesAsync();
             DownloadQueueService.Instance.Enqueue(_currentVideo, isVideo: true, cookiePath);
             UpdateDownloadQueueBadge();
@@ -100,6 +435,11 @@ namespace VixzDesktop
             if (_currentVideo == null)
             {
                 ShowToast("⚠️ No video is currently playing");
+                return;
+            }
+            if (!await ConfirmNotDuplicateBeforeDownloadAsync(_currentVideo, isVideo: false))
+            {
+                ShowToast("🛡️ Download skipped (already in library)");
                 return;
             }
             var cookiePath = await ExportWebViewCookiesAsync();
@@ -188,6 +528,7 @@ namespace VixzDesktop
         }
 
         private bool _isDownloading = false;
+        private bool _isCheckingDuplicate = false;
 
         private async Task DownloadCurrentVideoAsync(bool isVideo = true)
         {
@@ -197,10 +538,24 @@ namespace VixzDesktop
                 return;
             }
 
-            if (_isDownloading)
+            if (_isDownloading || _isCheckingDuplicate)
             {
-                ShowToast("⏳ Download already in progress...");
+                ShowToast("⏳ Download check already in progress...");
                 return;
+            }
+
+            _isCheckingDuplicate = true;
+            try
+            {
+                if (!await ConfirmNotDuplicateBeforeDownloadAsync(_currentVideo, isVideo))
+                {
+                    ShowToast("🛡️ Download skipped (already in library)");
+                    return;
+                }
+            }
+            finally
+            {
+                _isCheckingDuplicate = false;
             }
 
             _isDownloading = true;
@@ -237,8 +592,8 @@ namespace VixzDesktop
                 }
 
                 var filePath = isVideo 
-                    ? await DownloadService.DownloadVideoAsync(_currentVideo.Id, _currentVideo.Title, progressHandler, tempCookiePath)
-                    : await DownloadService.DownloadAudioAsync(_currentVideo.Id, _currentVideo.Title, progressHandler, tempCookiePath);
+                    ? await DownloadService.DownloadVideoAsync(_currentVideo.Id, _currentVideo.Title, progressHandler, tempCookiePath, _currentVideo.ChannelTitle)
+                    : await DownloadService.DownloadAudioAsync(_currentVideo.Id, _currentVideo.Title, progressHandler, tempCookiePath, _currentVideo.ChannelTitle);
 
                 _currentVideo.LocalFilePath = filePath;
                 _currentVideo.IsDownloaded = true;
@@ -294,6 +649,7 @@ namespace VixzDesktop
                 }
                 _isDownloading = false;
                 DownloadVideoBtn.Foreground = System.Windows.Media.Brushes.White;
+                _ = RefreshDownloadLibraryIndicatorAsync(_currentVideo);
             }
         }
 
@@ -321,7 +677,8 @@ namespace VixzDesktop
                 PlayerContainer,
                 _currentVideo?.Title ?? "Video",
                 currentSec,
-                StorageService.Settings.ActiveScreenshotFolder
+                StorageService.Settings.ActiveScreenshotFolder,
+                _currentVideo?.ChannelTitle
             );
 
             if (path != null)

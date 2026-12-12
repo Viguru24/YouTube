@@ -116,7 +116,7 @@ namespace VixzDesktop
             var durationTag = (DurationFilterCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString();
             var sortByTag = (SortByFilterCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString();
 
-            if (!string.IsNullOrWhiteSpace(dateTag) || !string.IsNullOrWhiteSpace(durationTag) || sortByTag == "latest" || sortByTag == "views")
+            if (!string.IsNullOrWhiteSpace(dateTag) || !string.IsNullOrWhiteSpace(durationTag) || !string.IsNullOrWhiteSpace(sortByTag))
             {
                 LoadingSpinner.Visibility = Visibility.Visible;
                 SwitchToFeedView();
@@ -125,7 +125,7 @@ namespace VixzDesktop
 
                 var results = await YouTubeService.GetDeepFilteredFeedAsync(dateTag, durationTag, sortByTag);
                 _rawUnfilteredFeed = results;
-                SetFeedItems(results);
+                ApplyCurrentFilters();
                 LoadingSpinner.Visibility = Visibility.Collapsed;
                 ShowToast($"⚡ Found {_currentFeed.Count} videos matching filters");
             }
@@ -140,7 +140,7 @@ namespace VixzDesktop
             DateFilterCombo.SelectedIndex = 0;
             DurationFilterCombo.SelectedIndex = 0;
             SortByFilterCombo.SelectedIndex = 1;
-            SetFeedItems(_rawUnfilteredFeed);
+            ApplyCurrentFilters();
             ShowToast("Filters reset");
         }
 
@@ -855,7 +855,7 @@ namespace VixzDesktop
                     }
 
                     // Immediately pause video and all media elements fire-and-forget
-                    _ = VideoWebView.ExecuteScriptAsync("document.querySelectorAll('video, audio').forEach(m => { m.pause(); }); if (window.player && typeof window.player.pauseVideo === 'function') window.player.pauseVideo();");
+                    _ = VideoWebView.ExecuteScriptAsync("if (typeof pauseVideo === 'function') pauseVideo(); document.querySelectorAll('video, audio').forEach(m => { m.pause(); }); if (window.player && typeof window.player.pauseVideo === 'function') window.player.pauseVideo();");
                 }
             }
             catch (Exception ex)
@@ -988,15 +988,7 @@ namespace VixzDesktop
             var durationTag = (DurationFilterCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString();
             var sortByTag = (SortByFilterCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString();
 
-            string? spParam = null;
-            if (sortByTag == "latest") spParam = "CAISAhAB";
-            else if (sortByTag == "views") spParam = "CAM%3D";
-            else if (dateTag == "today") spParam = "EgIIAg%3D%3D";
-            else if (dateTag == "week") spParam = "EgIIAw%3D%3D";
-            else if (dateTag == "month") spParam = "EgIIBA%3D%3D";
-            else if (durationTag == "short") spParam = "EgQQARgB";
-            else if (durationTag == "medium") spParam = "EgQQARgD";
-            else if (durationTag == "long") spParam = "EgQQARgC";
+            string? spParam = YouTubeService.BuildYouTubeSearchSpParam(dateTag, durationTag, sortByTag);
 
             LoadingSpinner.Visibility = Visibility.Visible;
             _isDiscoveryFeed = false;
@@ -1014,6 +1006,7 @@ namespace VixzDesktop
                 channelTask = YouTubeService.GetChannelVideosFeedAsync(query);
             }
 
+            var localSearchTask = Task.Run(() => DuplicateMediaDetector.SearchLocalLibrary(query, 12));
             var searchTask = YouTubeService.SearchVideosAsync(query, 50, spFilter: spParam, sortByUploadDate: sortByTag == "latest");
 
             var tasks = channelTask != null ? new[] { searchTask, channelTask } : new[] { searchTask };
@@ -1039,8 +1032,20 @@ namespace VixzDesktop
                 UserProfileData.SubscribedChannels
             );
 
-            _rawUnfilteredFeed = ranked;
-            SetFeedItems(YouTubeService.ApplyLocalFilters(ranked, dateTag, durationTag, sortByTag));
+            var filteredOnline = YouTubeService.ApplyLocalFilters(ranked, dateTag, durationTag, sortByTag);
+            await Task.Run(() => DuplicateMediaDetector.AnnotateSearchResults(filteredOnline));
+            var localMatches = await localSearchTask;
+
+            var finalFeed = new List<VideoItem>(localMatches.Count + filteredOnline.Count);
+            finalFeed.AddRange(localMatches);
+            finalFeed.AddRange(filteredOnline);
+
+            FeedTitleText.Text = localMatches.Count > 0
+                ? $"🔍 Search: \"{query}\" ({localMatches.Count} in library)"
+                : $"🔍 Search: \"{query}\"";
+
+            _rawUnfilteredFeed = finalFeed;
+            SetFeedItems(finalFeed);
             LoadingSpinner.Visibility = Visibility.Collapsed;
         }
 
@@ -1076,6 +1081,10 @@ namespace VixzDesktop
                 if (!string.IsNullOrWhiteSpace(_currentSearchQuery))
                 {
                     moreVideos = await YouTubeService.FetchNextSearchBatchAsync(_currentSearchQuery, existingIds, 35);
+                    if (moreVideos.Count > 0)
+                    {
+                        await Task.Run(() => DuplicateMediaDetector.AnnotateSearchResults(moreVideos));
+                    }
                 }
                 else if (_isDiscoveryFeed)
                 {

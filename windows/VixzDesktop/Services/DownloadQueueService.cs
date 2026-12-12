@@ -166,11 +166,11 @@ namespace VixzDesktop.Services
                             string filePath;
                             if (nextTask.IsVideo)
                             {
-                                filePath = await DownloadService.DownloadVideoAsync(nextTask.VideoId, nextTask.Title, progressHandler, cookiePath);
+                                filePath = await DownloadService.DownloadVideoAsync(nextTask.VideoId, nextTask.Title, progressHandler, cookiePath, channelTitle: nextTask.ChannelTitle);
                             }
                             else
                             {
-                                filePath = await DownloadService.DownloadAudioAsync(nextTask.VideoId, nextTask.Title, progressHandler, cookiePath);
+                                filePath = await DownloadService.DownloadAudioAsync(nextTask.VideoId, nextTask.Title, progressHandler, cookiePath, channelTitle: nextTask.ChannelTitle);
                             }
 
                             if (cts.IsCancellationRequested)

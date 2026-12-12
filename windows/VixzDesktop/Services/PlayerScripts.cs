@@ -4,6 +4,23 @@ namespace VixzDesktop.Services
     {
             public const string WatchPageCleanerScript = @"
     (function() {
+        if (typeof window._vixzUserPaused === 'undefined') window._vixzUserPaused = false;
+        if (typeof window._vixzInitialPlayDone === 'undefined') window._vixzInitialPlayDone = false;
+
+        function getVid() {
+            try {
+                return new URLSearchParams(window.location.search).get('v') || '';
+            } catch(e) { return ''; }
+        }
+
+        function postMsg(m) {
+            try {
+                if (window.chrome && window.chrome.webview) {
+                    window.chrome.webview.postMessage(m);
+                }
+            } catch(e) {}
+        }
+
         function cleanWatchPage() {
             if (!document.getElementById('vixz-watch-cleaner-style')) {
                 var style = document.createElement('style');
@@ -11,7 +28,8 @@ namespace VixzDesktop.Services
                 style.innerHTML = `
                     header, #masthead-container, ytd-masthead, #masthead,
                     #below, #secondary, #related, #comments, #chat, #chat-container,
-                    .ytp-chrome-top, .ytp-watermark, .ytp-youtube-button, .ytp-pause-overlay,
+                    .ytp-chrome-top, .ytp-chrome-bottom, .ytp-gradient-bottom, .ytp-bezel,
+                    .ytp-bezel-text-wrapper, .ytp-watermark, .ytp-youtube-button, .ytp-pause-overlay,
                     ytd-banner-promo-renderer, ytd-merch-shelf-renderer,
                     tp-yt-app-drawer, #guide-wrapper, ytd-miniplayer,
                     #cinematics, #ticket-shelf,
@@ -46,13 +64,6 @@ namespace VixzDesktop.Services
                         background: #000 !important;
                         margin: 0 !important;
                         padding: 0 !important;
-                    }
-                    .ytp-chrome-bottom {
-                        position: absolute !important;
-                        bottom: 0 !important;
-                        left: 0 !important;
-                        width: 100% !important;
-                        z-index: 2147483647 !important;
                     }
                 `;
                 document.head.appendChild(style);
@@ -106,23 +117,64 @@ namespace VixzDesktop.Services
             var v = document.querySelector('video');
             if (v) {
                 v.muted = false;
-                if (v.paused) {
+                if (v.paused && !window._vixzUserPaused && !window._vixzInitialPlayDone) {
+                    window._vixzInitialPlayDone = true;
                     try { v.play(); } catch(e) {}
                 }
                 if (!v._vixzHooked) {
                     v._vixzHooked = true;
-                    v.addEventListener('ended', function() {
-                        if (window.chrome && window.chrome.webview) {
-                            window.chrome.webview.postMessage('VIDEO_ENDED');
+                    v.addEventListener('loadedmetadata', function() {
+                        if (isFinite(v.duration) && v.duration > 0) {
+                            postMsg('DUR:' + v.duration.toFixed(1));
                         }
+                    });
+                    v.addEventListener('durationchange', function() {
+                        if (isFinite(v.duration) && v.duration > 0) {
+                            postMsg('DUR:' + v.duration.toFixed(1));
+                        }
+                    });
+                    v.addEventListener('play', function() {
+                        window._vixzUserPaused = false;
+                        window._vixzInitialPlayDone = true;
+                        postMsg('PLAY_STATE:1');
+                    });
+                    v.addEventListener('playing', function() {
+                        window._vixzUserPaused = false;
+                        window._vixzInitialPlayDone = true;
+                        postMsg('PLAY_STATE:1');
+                    });
+                    v.addEventListener('pause', function() {
+                        if (!v.ended) {
+                            window._vixzUserPaused = true;
+                            postMsg('PLAY_STATE:0');
+                        }
+                    });
+                    v.addEventListener('ended', function() {
+                        postMsg('VIDEO_ENDED');
                     });
                     v.addEventListener('timeupdate', function() {
                         skipVideoAds();
-                        if (window.chrome && window.chrome.webview && v.duration) {
-                            window.chrome.webview.postMessage('POS:' + (window.location.search || '') + ':' + Math.floor(v.currentTime));
+                        var vid = getVid();
+                        if (isFinite(v.duration) && v.duration > 0) {
+                            postMsg('DUR:' + v.duration.toFixed(1));
+                        }
+                        if (vid) {
+                            postMsg('POS:' + vid + ':' + v.currentTime.toFixed(1));
                         }
                     });
                 }
+            }
+
+            if (!window._vixzMouseHooked) {
+                window._vixzMouseHooked = true;
+                var lastMove = 0;
+                document.addEventListener('mousemove', function() {
+                    var now = Date.now();
+                    if (now - lastMove > 400) {
+                        lastMove = now;
+                        postMsg('USER_ACTIVITY');
+                    }
+                }, { passive: true });
             }
     
             var playerElem = document.getElementById('movie_player') || document.querySelector('.html5-video-player');
@@ -138,22 +190,30 @@ namespace VixzDesktop.Services
     
             skipVideoAds();
     
-            var playBtn = document.querySelector('.ytp-play-button');
-            if (playBtn && playBtn.getAttribute('aria-keyshortcuts') === 'k' && playBtn.title && playBtn.title.toLowerCase().indexOf('play') !== -1) {
-                try { playBtn.click(); } catch(e) {}
-            }
-    
             var confirmBtn = document.querySelector('button[aria-label*=""proceed"" i], button#confirm-button, ytd-button-renderer#confirm-button button');
             if (confirmBtn) {
                 try { confirmBtn.click(); } catch(e) {}
             }
         }
     
+        window.playVideo = function() {
+            window._vixzUserPaused = false;
+            window._vixzInitialPlayDone = true;
+            var v = document.querySelector('video');
+            if (v) { v.muted = false; v.play().catch(function(){}); }
+            postMsg('PLAY_STATE:1');
+        };
+        window.pauseVideo = function() {
+            window._vixzUserPaused = true;
+            var v = document.querySelector('video');
+            if (v) v.pause();
+            postMsg('PLAY_STATE:0');
+        };
         window.togglePlay = function() {
             var v = document.querySelector('video');
             if (v) {
-                if (v.paused) v.play();
-                else v.pause();
+                if (v.paused) window.playVideo();
+                else window.pauseVideo();
             }
         };
         window.seek = function(delta) {
@@ -161,6 +221,20 @@ namespace VixzDesktop.Services
             if (v) {
                 v.currentTime = Math.max(0, v.currentTime + delta);
             }
+        };
+        window.seekTo = function(sec) {
+            var v = document.querySelector('video');
+            if (v) {
+                v.currentTime = Math.max(0, sec);
+            }
+        };
+        window.setQuality = function(q) {
+            try {
+                var mp = document.getElementById('movie_player');
+                if (mp && typeof mp.setPlaybackQualityRange === 'function') {
+                    mp.setPlaybackQualityRange(q, q);
+                }
+            } catch(e) {}
         };
         window.toggleMute = function() {
             var v = document.querySelector('video');
@@ -172,9 +246,14 @@ namespace VixzDesktop.Services
             var v = document.querySelector('video');
             return v ? v.currentTime : 0;
         };
+        window.getDuration = function() {
+            var v = document.querySelector('video');
+            return (v && isFinite(v.duration) && v.duration > 0) ? v.duration : 0;
+        };
     
         cleanWatchPage();
-        setInterval(cleanWatchPage, 150);
+        if (window._vixzWatchTimer) clearInterval(window._vixzWatchTimer);
+        window._vixzWatchTimer = setInterval(cleanWatchPage, 250);
     })();
     ";
     }

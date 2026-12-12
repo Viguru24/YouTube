@@ -19,6 +19,8 @@ namespace VixzDesktop
         private DispatcherTimer? _sleepTimer;
         private int _sleepRemainingSeconds = 0;
         private bool _isDirectWatchMode = false;
+        private bool _isDockingHandled = false;
+        private bool _skipDockOnClose = false;
 
         public PopOutPlayerWindow(MainWindow mainWindow, VideoItem video, double startPositionSeconds = 0)
         {
@@ -44,6 +46,7 @@ namespace VixzDesktop
 
             Loaded += PopOutPlayerWindow_Loaded;
             Closing += PopOutPlayerWindow_Closing;
+            Closed += PopOutPlayerWindow_Closed;
         }
 
         private DispatcherTimer? _footerHideTimer;
@@ -366,7 +369,7 @@ namespace VixzDesktop
                             var streamUrl = await YouTubeService.GetStreamUrlAsync(vid, netCookies);
                             if (!string.IsNullOrEmpty(streamUrl))
                             {
-                                await MiniWebView.ExecuteScriptAsync($"loadLocalVideo('{streamUrl}', {_currentPosition.ToString(System.Globalization.CultureInfo.InvariantCulture)}, '{vid}')");
+                                await MiniWebView.ExecuteScriptAsync($"loadLocalVideo({System.Text.Json.JsonSerializer.Serialize(streamUrl)}, {_currentPosition.ToString(System.Globalization.CultureInfo.InvariantCulture)}, {System.Text.Json.JsonSerializer.Serialize(vid)})");
                                 _mainWindow.ShowToast("🛡️ Restriction bypassed: Playing stream");
                                 return;
                             }
@@ -421,17 +424,34 @@ namespace VixzDesktop
             DockBackToMainWindow();
         }
 
-        public void DockBackToMainWindow()
+        public void ForceCloseWithoutDocking()
+        {
+            _skipDockOnClose = true;
+            _isDockingHandled = true;
+            Close();
+        }
+
+        private void StopMiniWebViewPlayback()
         {
             try
             {
-                if (MiniWebView.CoreWebView2 != null)
+                if (MiniWebView?.CoreWebView2 != null)
                 {
                     MiniWebView.CoreWebView2.IsMuted = true;
-                    _ = MiniWebView.ExecuteScriptAsync("document.querySelectorAll('video, audio').forEach(m => m.pause()); if (window.player && typeof window.player.pauseVideo === 'function') window.player.pauseVideo();");
+                    _ = MiniWebView.ExecuteScriptAsync("if (typeof pauseVideo === 'function') pauseVideo(); document.querySelectorAll('video, audio').forEach(m => { m.pause(); m.muted = true; });");
+                    MiniWebView.CoreWebView2.Stop();
+                    MiniWebView.CoreWebView2.Navigate("about:blank");
                 }
             }
             catch { }
+        }
+
+        public void DockBackToMainWindow()
+        {
+            if (_isDockingHandled) return;
+            _isDockingHandled = true;
+
+            StopMiniWebViewPlayback();
 
             var pos = _currentPosition;
             _mainWindow.ReturnFromPopOut(_video, pos);
@@ -441,13 +461,22 @@ namespace VixzDesktop
         private void PopOutPlayerWindow_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
         {
             _sleepTimer?.Stop();
+            StopMiniWebViewPlayback();
+
+            if (!_isDockingHandled && !_skipDockOnClose)
+            {
+                _isDockingHandled = true;
+                var pos = _currentPosition;
+                _mainWindow.ReturnFromPopOut(_video, pos);
+            }
+        }
+
+        private void PopOutPlayerWindow_Closed(object? sender, EventArgs e)
+        {
+            _sleepTimer?.Stop();
             try
             {
-                if (MiniWebView.CoreWebView2 != null)
-                {
-                    MiniWebView.CoreWebView2.IsMuted = true;
-                    _ = MiniWebView.ExecuteScriptAsync("document.querySelectorAll('video, audio').forEach(m => m.pause()); if (window.player && typeof window.player.pauseVideo === 'function') window.player.pauseVideo();");
-                }
+                MiniWebView?.Dispose();
             }
             catch { }
         }
@@ -518,7 +547,8 @@ namespace VixzDesktop
                 this,
                 _video.Title,
                 curSec,
-                StorageService.Settings.ActiveScreenshotFolder
+                StorageService.Settings.ActiveScreenshotFolder,
+                _video.ChannelTitle
             );
 
             if (path != null)
@@ -545,7 +575,7 @@ namespace VixzDesktop
                 if (_sleepRemainingSeconds <= 0)
                 {
                     _sleepTimer.Stop();
-                    await ExecuteScriptSafeAsync("if (player && typeof player.pauseVideo === 'function') player.pauseVideo();");
+                    await ExecuteScriptSafeAsync("if (typeof pauseVideo === 'function') pauseVideo(); else if (player && typeof player.pauseVideo === 'function') player.pauseVideo(); else { var v=document.querySelector('video'); if(v) v.pause(); }");
                     _mainWindow.ShowToast("🌙 Sleep timer ended - playback paused");
                 }
             };

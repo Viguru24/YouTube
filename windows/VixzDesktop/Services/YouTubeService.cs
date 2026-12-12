@@ -1,6 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using YoutubeExplode;
 using YoutubeExplode.Common;
@@ -1314,33 +1317,146 @@ namespace VixzDesktop.Services
                 }
 
                 var streamManifest = await client.Videos.Streams.GetManifestAsync(videoId);
-                
+
                 // 1. Try muxed streams (combined video + audio)
                 var muxedStreamInfo = streamManifest.GetMuxedStreams().GetWithHighestVideoQuality();
-                if (muxedStreamInfo != null)
+                if (muxedStreamInfo != null && !string.IsNullOrEmpty(muxedStreamInfo.Url))
                 {
                     return muxedStreamInfo.Url;
                 }
 
                 // 2. Fallback to highest quality video-only stream
                 var videoOnly = streamManifest.GetVideoOnlyStreams().GetWithHighestVideoQuality();
-                return videoOnly?.Url;
+                if (!string.IsNullOrEmpty(videoOnly?.Url))
+                {
+                    return videoOnly.Url;
+                }
             }
             catch (Exception ex)
             {
                 System.Diagnostics.Debug.WriteLine($"[Vixz] GetStreamUrlAsync error: {ex.Message}");
-                // If authenticated client failed, try default client as final effort
+                // If authenticated client failed, try default client as final YoutubeExplode effort
                 if (_authenticatedClient != _client)
                 {
                     try
                     {
                         var streamManifest = await _client.Videos.Streams.GetManifestAsync(videoId);
                         var muxed = streamManifest.GetMuxedStreams().GetWithHighestVideoQuality();
-                        if (muxed != null) return muxed.Url;
-                        return streamManifest.GetVideoOnlyStreams().GetWithHighestVideoQuality()?.Url;
+                        if (muxed != null && !string.IsNullOrEmpty(muxed.Url)) return muxed.Url;
+                        var videoOnly = streamManifest.GetVideoOnlyStreams().GetWithHighestVideoQuality();
+                        if (!string.IsNullOrEmpty(videoOnly?.Url)) return videoOnly.Url;
                     }
                     catch { }
                 }
+            }
+
+            // 3. Fallback to yt-dlp direct muxed stream extraction (handles JS challenges / signature cipher)
+            return await TryGetStreamUrlWithYtDlpAsync(videoId, cookies);
+        }
+
+        private static async Task<string?> TryGetStreamUrlWithYtDlpAsync(string videoId, IEnumerable<Cookie>? cookies = null)
+        {
+            if (string.IsNullOrWhiteSpace(videoId)) return null;
+
+            string? tempCookieFile = null;
+            try
+            {
+                if (cookies != null && cookies.Any())
+                {
+                    tempCookieFile = DownloadService.WriteNetscapeCookieFile(cookies);
+                }
+
+                if (!string.IsNullOrWhiteSpace(tempCookieFile))
+                {
+                    var withCookies = await RunYtDlpGetStreamUrlOnceAsync(videoId, tempCookieFile);
+                    if (!string.IsNullOrEmpty(withCookies))
+                    {
+                        return withCookies;
+                    }
+                }
+
+                return await RunYtDlpGetStreamUrlOnceAsync(videoId, null);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"[Vixz] TryGetStreamUrlWithYtDlpAsync error: {ex.Message}");
+                return null;
+            }
+            finally
+            {
+                try
+                {
+                    if (!string.IsNullOrWhiteSpace(tempCookieFile) && File.Exists(tempCookieFile))
+                    {
+                        File.Delete(tempCookieFile);
+                    }
+                }
+                catch { }
+            }
+        }
+
+        private static async Task<string?> RunYtDlpGetStreamUrlOnceAsync(string videoId, string? cookieFile)
+        {
+            var cookiesArg = (!string.IsNullOrWhiteSpace(cookieFile) && File.Exists(cookieFile))
+                ? $"--cookies \"{cookieFile}\" "
+                : "";
+
+            var startInfo = new ProcessStartInfo
+            {
+                FileName = "python",
+                Arguments = $"-m yt_dlp --js-runtimes node --remote-components ejs:github --no-playlist --no-warnings -f \"b[ext=mp4]/b\" -g {cookiesArg}\"https://www.youtube.com/watch?v={videoId}\"",
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true
+            };
+
+            using var process = new Process { StartInfo = startInfo };
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+
+            try
+            {
+                process.Start();
+                var stdoutTask = process.StandardOutput.ReadToEndAsync(cts.Token);
+                var stderrTask = process.StandardError.ReadToEndAsync(cts.Token);
+                await process.WaitForExitAsync(cts.Token);
+
+                var stdout = await stdoutTask;
+                _ = await stderrTask;
+
+                if (process.ExitCode != 0 || string.IsNullOrWhiteSpace(stdout))
+                {
+                    return null;
+                }
+
+                foreach (var rawLine in stdout.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    var line = rawLine.Trim();
+                    if (line.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
+                        line.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return line;
+                    }
+                }
+
+                return null;
+            }
+            catch (OperationCanceledException)
+            {
+                try
+                {
+                    if (!process.HasExited)
+                    {
+                        process.Kill(entireProcessTree: true);
+                    }
+                }
+                catch { }
+                Debug.WriteLine($"[Vixz] yt-dlp stream extraction timed out for {videoId}");
+                return null;
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"[Vixz] RunYtDlpGetStreamUrlOnceAsync error: {ex.Message}");
                 return null;
             }
         }
@@ -1385,74 +1501,85 @@ namespace VixzDesktop.Services
         {
             var list = videos.Where(v => !StorageService.IsDisliked(v.Id) && !StorageService.IsDeleted(v.Id)).ToList();
 
-            // 1. Duration Filter
+            // 1. Duration & Type Filter
             if (!string.IsNullOrWhiteSpace(durationFilter))
             {
-                if (durationFilter == "short")
+                list = durationFilter switch
                 {
-                    list = list.Where(v => ParseDurationMinutes(v.DurationText) < 4).ToList();
-                }
-                else if (durationFilter == "medium")
-                {
-                    list = list.Where(v => {
-                        var m = ParseDurationMinutes(v.DurationText);
-                        return m >= 4 && m <= 20;
-                    }).ToList();
-                }
-                else if (durationFilter == "long")
-                {
-                    list = list.Where(v => ParseDurationMinutes(v.DurationText) > 20).ToList();
-                }
+                    "shorts" => list.Where(v => v.IsShort || (ParseDurationSeconds(v.DurationText) is > 0 and <= 60)).ToList(),
+                    "short" => list.Where(v => ParseDurationSeconds(v.DurationText) is > 0 and < 240).ToList(),
+                    "medium" => list.Where(v => ParseDurationSeconds(v.DurationText) is >= 240 and <= 1200).ToList(),
+                    "long" => list.Where(v => ParseDurationSeconds(v.DurationText) > 1200).ToList(),
+                    "live" => list.Where(v =>
+                        string.Equals(v.DurationText, "Live", StringComparison.OrdinalIgnoreCase) ||
+                        (!string.IsNullOrEmpty(v.UploadDateText) && v.UploadDateText.Contains("live", StringComparison.OrdinalIgnoreCase) && !v.UploadDateText.Contains("streamed", StringComparison.OrdinalIgnoreCase)) ||
+                        (!string.IsNullOrEmpty(v.ViewCountText) && v.ViewCountText.Contains("watching", StringComparison.OrdinalIgnoreCase))).ToList(),
+                    _ => list
+                };
             }
 
             // 2. Date Filter
             if (!string.IsNullOrWhiteSpace(dateFilter))
             {
-                if (dateFilter == "hour")
+                long? maxAgeSeconds = dateFilter switch
                 {
-                    list = list.Where(v => ParsePublishedTimeToSeconds(v.UploadDateText) <= 3600).ToList();
-                }
-                else if (dateFilter == "today")
+                    "hour" => 3600,
+                    "today" => 86400,
+                    "week" => 604800,
+                    "month" => 2592000,
+                    "year" => 31536000,
+                    _ => null
+                };
+                if (maxAgeSeconds.HasValue)
                 {
-                    // Strict Today: within last 24 hours
-                    list = list.Where(v => ParsePublishedTimeToSeconds(v.UploadDateText) <= 86400).ToList();
-                }
-                else if (dateFilter == "week")
-                {
-                    list = list.Where(v => ParsePublishedTimeToSeconds(v.UploadDateText) <= 604800).ToList();
-                }
-                else if (dateFilter == "month")
-                {
-                    list = list.Where(v => ParsePublishedTimeToSeconds(v.UploadDateText) <= 2592000).ToList();
+                    list = list.Where(v => ParsePublishedTimeToSeconds(v.UploadDateText) <= maxAgeSeconds.Value).ToList();
                 }
             }
 
             // 3. Sort By
             if (!string.IsNullOrWhiteSpace(sortBy))
             {
-                if (sortBy == "latest")
+                list = sortBy switch
                 {
-                    list = list.OrderBy(v => ParsePublishedTimeToSeconds(v.UploadDateText)).ToList();
-                }
-                else if (sortBy == "views")
-                {
-                    list = list.OrderByDescending(v => ParseViewsToNumber(v.ViewCountText)).ToList();
-                }
+                    "latest" => list.OrderBy(v => ParsePublishedTimeToSeconds(v.UploadDateText)).ToList(),
+                    "oldest" => list.OrderByDescending(v => ParsePublishedTimeToSeconds(v.UploadDateText)).ToList(),
+                    "views" or "rating" => list.OrderByDescending(v => ParseViewsToNumber(v.ViewCountText))
+                                               .ThenBy(v => ParsePublishedTimeToSeconds(v.UploadDateText)).ToList(),
+                    "longest" => list.OrderByDescending(v => ParseDurationSeconds(v.DurationText))
+                                     .ThenByDescending(v => ParseViewsToNumber(v.ViewCountText)).ToList(),
+                    "shortest" => list.OrderBy(v =>
+                    {
+                        var sec = ParseDurationSeconds(v.DurationText);
+                        return sec > 0 ? sec : int.MaxValue;
+                    }).ThenBy(v => ParsePublishedTimeToSeconds(v.UploadDateText)).ToList(),
+                    _ => list
+                };
             }
 
             return list;
         }
 
+        public static string? BuildYouTubeSearchSpParam(string? dateFilter, string? durationFilter, string? sortBy)
+        {
+            if (sortBy == "latest") return "CAISAhAB";
+            if (sortBy == "views") return "CAM%3D";
+            if (sortBy == "rating") return "CAE%3D";
+            if (dateFilter == "hour") return "EgIIAQ%3D%3D";
+            if (dateFilter == "today") return "EgIIAg%3D%3D";
+            if (dateFilter == "week") return "EgIIAw%3D%3D";
+            if (dateFilter == "month") return "EgIIBA%3D%3D";
+            if (dateFilter == "year") return "EgIIBQ%3D%3D";
+            if (durationFilter == "shorts" || durationFilter == "short" || sortBy == "shortest") return "EgQQARgB";
+            if (durationFilter == "medium") return "EgQQARgD";
+            if (durationFilter == "long" || sortBy == "longest") return "EgQQARgC";
+            if (durationFilter == "live") return "EgJAAQ%3D%3D";
+            return null;
+        }
+
         public static async Task<List<VideoItem>> GetDeepFilteredFeedAsync(string? dateFilter, string? durationFilter, string? sortBy)
         {
             var seenIds = new HashSet<string>();
-
-            string? spParam = null;
-            if (sortBy == "latest") spParam = "CAISAhAB";
-            else if (sortBy == "views") spParam = "CAM%3D";
-            else if (dateFilter == "today") spParam = "EgIIAg%3D%3D";
-            else if (dateFilter == "week") spParam = "EgIIAw%3D%3D";
-            else if (dateFilter == "month") spParam = "EgIIBA%3D%3D";
+            var spParam = BuildYouTubeSearchSpParam(dateFilter, durationFilter, sortBy);
 
             var subVideosTask = FetchSubscribedProfileFeedAsync(UserProfileData.SubscribedChannels, batchIndex: 0, batchSize: 150);
 
@@ -1481,19 +1608,25 @@ namespace VixzDesktop.Services
             return ApplyLocalFilters(aggregated, dateFilter, durationFilter, sortBy);
         }
 
+        public static int ParseDurationSeconds(string dur)
+        {
+            if (string.IsNullOrWhiteSpace(dur)) return 0;
+            var parts = dur.Trim().Split(':');
+            if (parts.Length == 2 && int.TryParse(parts[0], out var m) && int.TryParse(parts[1], out var s))
+            {
+                return (m * 60) + s;
+            }
+            if (parts.Length == 3 && int.TryParse(parts[0], out var h) && int.TryParse(parts[1], out var m2) && int.TryParse(parts[2], out var s2))
+            {
+                return (h * 3600) + (m2 * 60) + s2;
+            }
+            return 0;
+        }
+
         public static double ParseDurationMinutes(string dur)
         {
-            if (string.IsNullOrWhiteSpace(dur)) return 10;
-            var parts = dur.Trim().Split(':');
-            if (parts.Length == 2 && double.TryParse(parts[0], out var m) && double.TryParse(parts[1], out var s))
-            {
-                return m + (s / 60.0);
-            }
-            if (parts.Length == 3 && double.TryParse(parts[0], out var h) && double.TryParse(parts[1], out var m2) && double.TryParse(parts[2], out var s2))
-            {
-                return (h * 60.0) + m2 + (s2 / 60.0);
-            }
-            return 10;
+            var sec = ParseDurationSeconds(dur);
+            return sec > 0 ? sec / 60.0 : 10;
         }
 
         public static long ParsePublishedTimeToSeconds(string text)

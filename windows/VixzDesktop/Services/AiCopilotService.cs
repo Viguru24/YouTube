@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.Collections.Generic;
 using System.Linq;
@@ -375,6 +375,10 @@ namespace VixzDesktop.Services
             }
         }
 
+        // FreeLLMAPI runs permanently on the Ra VPS (Docker, restart: unless-stopped). Override with VIXZ_FREELLMAPI_URL.
+        public static string FreeLlmApiBaseUrl =>
+            (Environment.GetEnvironmentVariable("VIXZ_FREELLMAPI_URL") ?? "http://100.74.188.94:3001").TrimEnd('/');
+
         public static string? TryDetectLocalFreeLlmApiKey()
         {
             try
@@ -467,21 +471,21 @@ namespace VixzDesktop.Services
                     // FreeLLMAPI — OpenAI-compatible local proxy at http://127.0.0.1:31415 using 'auto' model
                     try
                     {
-                        using var req = new HttpRequestMessage(HttpMethod.Post, "http://127.0.0.1:31415/v1/chat/completions");
+                        using var req = new HttpRequestMessage(HttpMethod.Post, FreeLlmApiBaseUrl + "/v1/chat/completions");
                         req.Headers.Add("Authorization", "Bearer " + key);
                         var payload = new { model = "auto", messages = new[] { new { role = "user", content = "ping" } }, max_tokens = 4 };
                         req.Content = new StringContent(Newtonsoft.Json.JsonConvert.SerializeObject(payload), Encoding.UTF8, "application/json");
                         var resp = await _llmHttpClient.SendAsync(req);
                         if (resp.IsSuccessStatusCode)
                         {
-                            return (true, "✅ Connected to FreeLLMAPI (auto routing) at localhost:31415!", key);
+                            return (true, "✅ Connected to FreeLLMAPI (auto routing) at " + FreeLlmApiBaseUrl + "!", key);
                         }
                         var body = await resp.Content.ReadAsStringAsync();
-                        return (false, $"❌ FreeLLMAPI returned HTTP {(int)resp.StatusCode}. Make sure FreeLLMAPI desktop is running.", key);
+                        return (false, $"❌ FreeLLMAPI returned HTTP {(int)resp.StatusCode}. Check the key and the VPS FreeLLMAPI container.", key);
                     }
                     catch (HttpRequestException)
                     {
-                        return (false, "❌ FreeLLMAPI is not reachable at localhost:31415. Start FreeLLMAPI desktop app first.", key);
+                        return (false, "❌ FreeLLMAPI is not reachable at " + FreeLlmApiBaseUrl + ". Check the VPS container (freellmapi-freellmapi-1) and Tailscale/LAN.", key);
                     }
                 }
                 else
@@ -660,7 +664,7 @@ namespace VixzDesktop.Services
                     }
                     messages.Add(new { role = "user", content = prompt });
 
-                    using var req = new HttpRequestMessage(HttpMethod.Post, "http://127.0.0.1:31415/v1/chat/completions");
+                    using var req = new HttpRequestMessage(HttpMethod.Post, FreeLlmApiBaseUrl + "/v1/chat/completions");
                     req.Headers.Add("Authorization", "Bearer " + apiKey);
                     var payload = new { model = "auto", messages = messages, temperature = 0.5, max_tokens = 600 };
                     req.Content = new StringContent(Newtonsoft.Json.JsonConvert.SerializeObject(payload), Encoding.UTF8, "application/json");
@@ -1030,7 +1034,7 @@ namespace VixzDesktop.Services
                     else if (apiKey.StartsWith("freellma", StringComparison.OrdinalIgnoreCase))
                     {
                         // FreeLLMAPI — OpenAI-compatible local proxy at http://127.0.0.1:31415 using auto model
-                        using var req = new HttpRequestMessage(HttpMethod.Post, "http://127.0.0.1:31415/v1/chat/completions");
+                        using var req = new HttpRequestMessage(HttpMethod.Post, FreeLlmApiBaseUrl + "/v1/chat/completions");
                         req.Headers.Add("Authorization", "Bearer " + apiKey);
                         var payload = new { model = "auto", messages = new[] { new { role = "user", content = llmPrompt } }, temperature = 0.3, max_tokens = 800 };
                         req.Content = new StringContent(Newtonsoft.Json.JsonConvert.SerializeObject(payload), Encoding.UTF8, "application/json");
@@ -1045,12 +1049,12 @@ namespace VixzDesktop.Services
                             }
                             else
                             {
-                                summary.AuthWarning = $"⚠️ FreeLLMAPI returned HTTP {(int)resp.StatusCode}. Make sure FreeLLMAPI is running at localhost:31415.";
+                                summary.AuthWarning = $"⚠️ FreeLLMAPI returned HTTP {(int)resp.StatusCode}. Make sure FreeLLMAPI is running at {FreeLlmApiBaseUrl}.";
                             }
                         }
                         catch (HttpRequestException)
                         {
-                            summary.AuthWarning = "⚠️ FreeLLMAPI is not reachable at localhost:31415. Start FreeLLMAPI desktop app first.";
+                            summary.AuthWarning = $"⚠️ FreeLLMAPI is not reachable at {FreeLlmApiBaseUrl}. Check the VPS container and Tailscale/LAN.";
                         }
                     }
                     else
