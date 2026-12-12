@@ -1,8 +1,8 @@
 {
     "versionName":  "2.2.4",
-    "markedStableAt":  "2026-12-12T12:19:40.8601341+00:00",
-    "sha256":  "CF962D7BA459F718F97955E56A02F402FABE791AE18291DD697B6B0BAD0D6499",
-    "versionCode":  53,
+    "markedStableAt":  "2026-12-12T12:35:55.0635293+00:00",
+    "sha256":  "C160C1DF4D67B08DF14E6729C195799B2B390C99D81400725371D9A227A7ECF1",
+    "versionCode":  54,
     "appId":  "youtube",
     "apkFile":  "Vixz-YouTube-Player-stable.apk",
     "sizeBytes":  32682170

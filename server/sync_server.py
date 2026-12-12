@@ -330,6 +330,25 @@ class SyncRequestHandler(BaseHTTPRequestHandler):
         except Exception:
             req_data = {}
 
+        if path == "/api/v1/sync/watched/clear":
+            with get_db() as conn:
+                conn.execute("DELETE FROM watched_videos")
+                conn.commit()
+            self._set_headers(200)
+            self.wfile.write(json.dumps({"success": True, "cleared": True}).encode("utf-8"))
+            return
+
+        if path == "/api/v1/sync/watched/remove":
+            vid = (req_data.get("video_id") or req_data.get("id") or
+                   req_data.get("videoId") or req_data.get("youtubeId"))
+            if vid:
+                with get_db() as conn:
+                    conn.execute("DELETE FROM watched_videos WHERE video_id = ?", (str(vid),))
+                    conn.commit()
+            self._set_headers(200)
+            self.wfile.write(json.dumps({"success": True, "removed": str(vid or "")}).encode("utf-8"))
+            return
+
         if path == "/api/v1/sync/watched":
             vid = (req_data.get("video_id") or req_data.get("id") or 
                    req_data.get("videoId") or req_data.get("youtubeId"))

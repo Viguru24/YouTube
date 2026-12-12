@@ -84,7 +84,7 @@ interface VideoDao {
     @Query("DELETE FROM videos WHERE isFavorite = 0 AND isWatchLater = 0 AND isDownloaded = 0 AND lastWatchedTimestamp = 0 AND lastPositionSeconds = 0")
     suspend fun clearUnsavedVideos()
 
-    @Query("UPDATE videos SET lastWatchedTimestamp = 0")
+    @Query("UPDATE videos SET lastWatchedTimestamp = 0, lastPositionSeconds = 0")
     suspend fun clearWatchHistory()
 
     @Query("DELETE FROM videos WHERE LOWER(TRIM(channelName)) = LOWER(TRIM(:channelName))")

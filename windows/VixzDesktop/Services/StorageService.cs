@@ -190,14 +190,18 @@ namespace VixzDesktop.Services
         public static void ClearWatchHistory()
         {
             Settings.WatchHistory.Clear();
+            Settings.WatchPositions.Clear();
             Save();
+            _ = VpsSyncService.ClearWatchedHistoryAsync();
         }
 
         public static void RemoveFromWatchHistory(string videoId)
         {
             if (string.IsNullOrWhiteSpace(videoId)) return;
             Settings.WatchHistory.RemoveAll(v => v.Id.Equals(videoId, StringComparison.OrdinalIgnoreCase));
+            Settings.WatchPositions.Remove(videoId);
             Save();
+            _ = VpsSyncService.RemoveWatchedAsync(videoId);
         }
 
         public static void ToggleFavorite(VideoItem video)

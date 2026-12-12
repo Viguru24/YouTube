@@ -119,6 +119,47 @@ namespace VixzDesktop.Services
             }
         }
 
+        public static async Task ClearWatchedHistoryAsync()
+        {
+            if (!StorageService.Settings.IsVpsSyncEnabled) return;
+            var baseUrl = CleanUrl(StorageService.Settings.VpsServerUrl);
+            if (string.IsNullOrWhiteSpace(baseUrl)) return;
+            try
+            {
+                var request = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/api/v1/sync/watched/clear")
+                {
+                    Content = new StringContent("{}", Encoding.UTF8, "application/json")
+                };
+                ApplyAuthHeaders(request, null);
+                await _httpClient.SendAsync(request);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[VpsSync] Failed to clear watched history: {ex.Message}");
+            }
+        }
+
+        public static async Task RemoveWatchedAsync(string videoId)
+        {
+            if (!StorageService.Settings.IsVpsSyncEnabled || string.IsNullOrWhiteSpace(videoId)) return;
+            var baseUrl = CleanUrl(StorageService.Settings.VpsServerUrl);
+            if (string.IsNullOrWhiteSpace(baseUrl)) return;
+            try
+            {
+                var json = JsonConvert.SerializeObject(new { video_id = videoId });
+                var request = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/api/v1/sync/watched/remove")
+                {
+                    Content = new StringContent(json, Encoding.UTF8, "application/json")
+                };
+                ApplyAuthHeaders(request, null);
+                await _httpClient.SendAsync(request);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[VpsSync] Failed to remove watched video: {ex.Message}");
+            }
+        }
+
         public static async Task<(bool success, string message)> SyncWithServerAsync()
         {
             if (_isSyncing) return (false, "Sync already in progress");

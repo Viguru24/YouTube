@@ -140,6 +140,24 @@ object VpsSyncManager {
         }
     }
 
+    suspend fun clearWatchedHistory(context: Context) = withContext(Dispatchers.IO) {
+        if (!isSyncEnabled(context)) return@withContext
+        val serverUrl = getServerUrl(context)
+        if (serverUrl.isBlank()) return@withContext
+        try {
+            val apiKey = getApiKey(context)
+            val body = "{}".toRequestBody("application/json; charset=utf-8".toMediaType())
+            val req = buildRequest("$serverUrl/api/v1/sync/watched/clear", apiKey) { post(body) }
+            httpClient.newCall(req).execute().use { response ->
+                if (!response.isSuccessful) {
+                    Log.w(TAG, "clearWatchedHistory HTTP ${response.code}")
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "clearWatchedHistory failed: ${e.message}")
+        }
+    }
+
     suspend fun syncWithServer(
         context: Context,
         videoDao: VideoDao,

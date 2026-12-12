@@ -2126,8 +2126,11 @@ class YouTubeViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun clearHistory() {
-        viewModelScope.launch {
+        _inMemoryWatchedIds.value = emptySet()
+        lastVpsNotifyTimeMap.clear()
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             repository.clearHistory()
+            com.example.data.remote.VpsSyncManager.clearWatchedHistory(getApplication())
         }
     }
 }
