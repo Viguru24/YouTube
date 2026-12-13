@@ -547,11 +547,3 @@ fun PlayerBottomBar(
         }
     }
 }
-
-private fun formatMs(ms: Long): String {
-    if (ms <= 0) return "00:00"
-    val totalSec = ms / 1000
-    val mins = totalSec / 60
-    val secs = totalSec % 60
-    return String.format("%02d:%02d", mins, secs)
-}
