@@ -48,26 +48,28 @@ def normalize_watched_at(raw_val) -> str:
     return ""
 
 
+_CHANNEL_PREFIXES = (
+    ("Xiaomanyc", "Xiaomanyc"),
+    ("Magnus Midtb", "Magnus Midtbø"),
+    ("THEE Sama", "THEE Sama Sambit"),
+    ("AI News & Strategy", "AI News & Strategy Daily | Nate B Jones"),
+    ("Zubair Trabzada", "Zubair Trabzada | AI Workshop"),
+)
+
+
 def sanitize_channel_name(name: str) -> str:
     if not name:
         return ""
     s = name.strip()
     if "Jane Zhang" in s:
         return "Jane Zhang"
-    if s.startswith("Xiaomanyc"):
-        return "Xiaomanyc"
-    if s.startswith("Magnus Midtb"):
-        return "Magnus Midtbø"
-    if s.startswith("Andr") and s.endswith("Duqum"):
-        return "André Duqum"
-    if s.startswith("THEE Sama"):
-        return "THEE Sama Sambit"
-    if s.startswith("AI News & Strategy"):
-        return "AI News & Strategy Daily | Nate B Jones"
-    if s.startswith("Zubair Trabzada"):
-        return "Zubair Trabzada | AI Workshop"
     if "iQIYI" in s:
         return "iQIYI 潮综艺 - Get the iQIYI APP"
+    if s.startswith("Andr") and s.endswith("Duqum"):
+        return "André Duqum"
+    for prefix, canonical in _CHANNEL_PREFIXES:
+        if s.startswith(prefix):
+            return canonical
     return s
 
 def init_db():
@@ -111,31 +113,10 @@ def init_db():
                 added_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
         """)
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS disliked_videos (
-                video_id TEXT PRIMARY KEY,
-                added_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )
-        """)
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS disliked_channels (
-                channel_name TEXT PRIMARY KEY,
-                added_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )
-        """)
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS subscribed_channels (
-                channel_name TEXT PRIMARY KEY,
-                added_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )
-        """)
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS algorithm_settings (
-                key TEXT PRIMARY KEY,
-                value TEXT,
-                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )
-        """)
+        conn.execute("CREATE TABLE IF NOT EXISTS disliked_videos (video_id TEXT PRIMARY KEY, added_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)")
+        conn.execute("CREATE TABLE IF NOT EXISTS disliked_channels (channel_name TEXT PRIMARY KEY, added_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)")
+        conn.execute("CREATE TABLE IF NOT EXISTS subscribed_channels (channel_name TEXT PRIMARY KEY, added_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)")
+        conn.execute("CREATE TABLE IF NOT EXISTS algorithm_settings (key TEXT PRIMARY KEY, value TEXT, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)")
         # Safe cleanup: normalize and deduplicate existing subscribed_channels
         try:
             cur_subs = conn.execute("SELECT channel_name FROM subscribed_channels").fetchall()
@@ -161,6 +142,49 @@ def init_db():
             pass
         conn.commit()
 
+def extract_video_id(item: dict):
+    """Extract a video ID from any supported client key alias."""
+    return item.get("video_id") or item.get("id") or item.get("videoId") or item.get("youtubeId")
+
+
+def upsert_watched_video(conn, item: dict, require_explicit_timestamp: bool = False) -> str:
+    """Insert or update a watched video record, returning the normalized video ID."""
+    vid = extract_video_id(item)
+    if not vid:
+        return ""
+    pos = int(item.get("position", item.get("positionSeconds", 0)))
+    title = item.get("title", "")
+    channel = item.get("channel", "") or item.get("channelTitle", "") or item.get("channelName", "")
+    duration = item.get("duration", "") or item.get("durationText", "")
+    thumbnail = item.get("thumbnail", "") or item.get("thumbnailUrl", "")
+    now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    parsed_wat = normalize_watched_at(item.get("watched_at") or item.get("watchedAt"))
+    insert_wat = parsed_wat or now_str
+    wat_expr = (
+        "CASE WHEN ? != '' THEN MAX(watched_videos.watched_at, excluded.watched_at) ELSE watched_videos.watched_at END"
+        if require_explicit_timestamp
+        else "MAX(watched_videos.watched_at, excluded.watched_at)"
+    )
+    params = (str(vid), title, channel, duration, thumbnail, pos, insert_wat)
+    if require_explicit_timestamp:
+        params = (*params, parsed_wat)
+    conn.execute(
+        f"""
+        INSERT INTO watched_videos (video_id, title, channel, duration, thumbnail, position_seconds, watched_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(video_id) DO UPDATE SET
+            title = CASE WHEN excluded.title != '' THEN excluded.title ELSE watched_videos.title END,
+            channel = CASE WHEN excluded.channel != '' THEN excluded.channel ELSE watched_videos.channel END,
+            duration = CASE WHEN excluded.duration != '' THEN excluded.duration ELSE watched_videos.duration END,
+            thumbnail = CASE WHEN excluded.thumbnail != '' THEN excluded.thumbnail ELSE watched_videos.thumbnail END,
+            position_seconds = CASE WHEN excluded.position_seconds > 0 THEN MAX(excluded.position_seconds, watched_videos.position_seconds) ELSE watched_videos.position_seconds END,
+            watched_at = {wat_expr}
+        """,
+        params,
+    )
+    return str(vid)
+
+
 class SyncRequestHandler(BaseHTTPRequestHandler):
     token = DEFAULT_TOKEN
 
@@ -171,6 +195,10 @@ class SyncRequestHandler(BaseHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-API-Key")
         self.end_headers()
+
+    def _send_json(self, status: int, payload: dict):
+        self._set_headers(status)
+        self.wfile.write(json.dumps(payload).encode("utf-8"))
 
     def do_OPTIONS(self):
         self._set_headers(204)
@@ -288,36 +316,31 @@ class SyncRequestHandler(BaseHTTPRequestHandler):
             with get_db() as conn:
                 count_watched = conn.execute("SELECT COUNT(*) FROM watched_videos").fetchone()[0]
                 count_fav = conn.execute("SELECT COUNT(*) FROM favorites").fetchone()[0]
-            self._set_headers(200)
-            self.wfile.write(json.dumps({
+            self._send_json(200, {
                 "status": "ok",
                 "service": "Vixz Cross-Device Sync Server",
                 "version": "1.1.0",
                 "totalWatched": count_watched,
                 "totalFavorites": count_fav,
                 "serverTime": datetime.now(timezone.utc).isoformat()
-            }).encode("utf-8"))
+            })
             return
 
         if not self._authenticate():
-            self._set_headers(401)
-            self.wfile.write(json.dumps({"error": "Unauthorized. Please provide a valid Bearer token or X-API-Key header."}).encode("utf-8"))
+            self._send_json(401, {"error": "Unauthorized. Please provide a valid Bearer token or X-API-Key header."})
             return
 
         if path == "/api/v1/sync":
             with get_db() as conn:
                 payload = self._build_sync_payload(conn)
-            self._set_headers(200)
-            self.wfile.write(json.dumps(payload).encode("utf-8"))
+            self._send_json(200, payload)
             return
 
-        self._set_headers(404)
-        self.wfile.write(json.dumps({"error": "Not Found"}).encode("utf-8"))
+        self._send_json(404, {"error": "Not Found"})
 
     def do_POST(self):
         if not self._authenticate():
-            self._set_headers(401)
-            self.wfile.write(json.dumps({"error": "Unauthorized"}).encode("utf-8"))
+            self._send_json(401, {"error": "Unauthorized"})
             return
 
         parsed = urlparse(self.path)
@@ -334,53 +357,26 @@ class SyncRequestHandler(BaseHTTPRequestHandler):
             with get_db() as conn:
                 conn.execute("DELETE FROM watched_videos")
                 conn.commit()
-            self._set_headers(200)
-            self.wfile.write(json.dumps({"success": True, "cleared": True}).encode("utf-8"))
+            self._send_json(200, {"success": True, "cleared": True})
             return
 
         if path == "/api/v1/sync/watched/remove":
-            vid = (req_data.get("video_id") or req_data.get("id") or
-                   req_data.get("videoId") or req_data.get("youtubeId"))
+            vid = extract_video_id(req_data)
             if vid:
                 with get_db() as conn:
                     conn.execute("DELETE FROM watched_videos WHERE video_id = ?", (str(vid),))
                     conn.commit()
-            self._set_headers(200)
-            self.wfile.write(json.dumps({"success": True, "removed": str(vid or "")}).encode("utf-8"))
+            self._send_json(200, {"success": True, "removed": str(vid or "")})
             return
 
         if path == "/api/v1/sync/watched":
-            vid = (req_data.get("video_id") or req_data.get("id") or 
-                   req_data.get("videoId") or req_data.get("youtubeId"))
-            if not vid:
-                self._set_headers(400)
-                self.wfile.write(json.dumps({"error": "Missing video id"}).encode("utf-8"))
-                return
-
-            title = req_data.get("title", "")
-            channel = req_data.get("channel", "") or req_data.get("channelTitle", "") or req_data.get("channelName", "")
-            duration = req_data.get("duration", "") or req_data.get("durationText", "")
-            thumbnail = req_data.get("thumbnail", "") or req_data.get("thumbnailUrl", "")
-            pos = int(req_data.get("position", req_data.get("positionSeconds", 0)))
-            now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
-            watched_at_str = normalize_watched_at(req_data.get("watched_at") or req_data.get("watchedAt")) or now_str
-
             with get_db() as conn:
-                conn.execute("""
-                    INSERT INTO watched_videos (video_id, title, channel, duration, thumbnail, position_seconds, watched_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(video_id) DO UPDATE SET
-                        title = CASE WHEN excluded.title != '' THEN excluded.title ELSE watched_videos.title END,
-                        channel = CASE WHEN excluded.channel != '' THEN excluded.channel ELSE watched_videos.channel END,
-                        duration = CASE WHEN excluded.duration != '' THEN excluded.duration ELSE watched_videos.duration END,
-                        thumbnail = CASE WHEN excluded.thumbnail != '' THEN excluded.thumbnail ELSE watched_videos.thumbnail END,
-                        position_seconds = CASE WHEN excluded.position_seconds > 0 THEN MAX(excluded.position_seconds, watched_videos.position_seconds) ELSE watched_videos.position_seconds END,
-                        watched_at = MAX(watched_videos.watched_at, excluded.watched_at)
-                """, (str(vid), title, channel, duration, thumbnail, pos, watched_at_str))
+                vid = upsert_watched_video(conn, req_data)
+                if not vid:
+                    self._send_json(400, {"error": "Missing video id"})
+                    return
                 conn.commit()
-
-            self._set_headers(200)
-            self.wfile.write(json.dumps({"success": True, "videoId": str(vid), "synced": True}).encode("utf-8"))
+            self._send_json(200, {"success": True, "videoId": vid, "synced": True})
             return
 
         if path == "/api/v1/sync/full":
@@ -392,27 +388,7 @@ class SyncRequestHandler(BaseHTTPRequestHandler):
             with get_db() as conn:
                 for w in client_watched:
                     if isinstance(w, dict):
-                        w_id = w.get("video_id") or w.get("id") or w.get("videoId") or w.get("youtubeId")
-                        if w_id:
-                            pos = int(w.get("position", w.get("positionSeconds", 0)))
-                            title = w.get("title", "")
-                            channel = w.get("channel", "") or w.get("channelTitle", "")
-                            dur = w.get("duration", "") or w.get("durationText", "")
-                            thumb = w.get("thumbnail", "") or w.get("thumbnailUrl", "")
-                            now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
-                            parsed_wat = normalize_watched_at(w.get("watched_at") or w.get("watchedAt"))
-                            insert_wat = parsed_wat or now_str
-                            conn.execute("""
-                                INSERT INTO watched_videos (video_id, title, channel, duration, thumbnail, position_seconds, watched_at)
-                                VALUES (?, ?, ?, ?, ?, ?, ?)
-                                ON CONFLICT(video_id) DO UPDATE SET
-                                    title = CASE WHEN excluded.title != '' THEN excluded.title ELSE watched_videos.title END,
-                                    channel = CASE WHEN excluded.channel != '' THEN excluded.channel ELSE watched_videos.channel END,
-                                    duration = CASE WHEN excluded.duration != '' THEN excluded.duration ELSE watched_videos.duration END,
-                                    thumbnail = CASE WHEN excluded.thumbnail != '' THEN excluded.thumbnail ELSE watched_videos.thumbnail END,
-                                    position_seconds = CASE WHEN excluded.position_seconds > 0 THEN MAX(excluded.position_seconds, watched_videos.position_seconds) ELSE watched_videos.position_seconds END,
-                                    watched_at = CASE WHEN ? != '' THEN MAX(watched_videos.watched_at, excluded.watched_at) ELSE watched_videos.watched_at END
-                            """, (str(w_id), title, channel, dur, thumb, pos, insert_wat, parsed_wat))
+                        upsert_watched_video(conn, w, require_explicit_timestamp=True)
                     elif isinstance(w, str) and w.strip():
                         conn.execute("""
                             INSERT INTO watched_videos (video_id, title, channel, duration, thumbnail, position_seconds, watched_at)
@@ -433,7 +409,7 @@ class SyncRequestHandler(BaseHTTPRequestHandler):
                     if isinstance(f, str) and f.strip():
                         conn.execute("INSERT INTO favorites (video_id, title, channel) VALUES (?, '', '') ON CONFLICT(video_id) DO NOTHING", (f.strip(),))
                     elif isinstance(f, dict):
-                        f_id = f.get("video_id") or f.get("id") or f.get("videoId") or f.get("youtubeId")
+                        f_id = extract_video_id(f)
                         if f_id:
                             conn.execute("""
                                 INSERT INTO favorites (video_id, title, channel)
@@ -446,7 +422,7 @@ class SyncRequestHandler(BaseHTTPRequestHandler):
                     if isinstance(wl, str) and wl.strip():
                         conn.execute("INSERT INTO watch_later (video_id, title, channel, duration, thumbnail) VALUES (?, '', '', '', '') ON CONFLICT(video_id) DO NOTHING", (wl.strip(),))
                     elif isinstance(wl, dict):
-                        wl_id = wl.get("video_id") or wl.get("id") or wl.get("videoId") or wl.get("youtubeId")
+                        wl_id = extract_video_id(wl)
                         if wl_id:
                             conn.execute("""
                                 INSERT INTO watch_later (video_id, title, channel, duration, thumbnail)
@@ -474,12 +450,10 @@ class SyncRequestHandler(BaseHTTPRequestHandler):
                 conn.commit()
                 response_data = self._build_sync_payload(conn)
 
-            self._set_headers(200)
-            self.wfile.write(json.dumps(response_data).encode("utf-8"))
+            self._send_json(200, response_data)
             return
 
-        self._set_headers(404)
-        self.wfile.write(json.dumps({"error": "Endpoint not found"}).encode("utf-8"))
+        self._send_json(404, {"error": "Endpoint not found"})
 
 def run():
     parser = argparse.ArgumentParser(description="Vixz Sync Server")

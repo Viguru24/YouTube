@@ -2,69 +2,50 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title></title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>BotGuard</title>
 <script>
-function loadBotGuard(challengeData) {
-  this.vm = this[challengeData.globalName];
-  this.program = challengeData.program;
-  this.vmFunctions = {};
-  this.syncSnapshotFunction = null;
-
-  if (!this.vm)
+function loadBotGuard({ globalName, globalObj = globalThis, program, userInteractionElement }) {
+  const vm = globalObj[globalName];
+  if (!vm) {
     throw new Error('[BotGuardClient]: VM not found in the global object');
-
-  if (!this.vm.a)
+  }
+  if (!vm.a) {
     throw new Error('[BotGuardClient]: Could not load program');
+  }
 
-  const self = this;
-  const vmFunctionsCallback = function (
+  let vmFunctions = null;
+  const vmFunctionsCallback = (
     asyncSnapshotFunction,
     shutdownFunction,
     passEventFunction,
     checkCameraFunction
-  ) {
-    self.vmFunctions = {
-      asyncSnapshotFunction: asyncSnapshotFunction,
-      shutdownFunction: shutdownFunction,
-      passEventFunction: passEventFunction,
-      checkCameraFunction: checkCameraFunction
+  ) => {
+    vmFunctions = {
+      asyncSnapshotFunction,
+      shutdownFunction,
+      passEventFunction,
+      checkCameraFunction
     };
   };
 
-  this.syncSnapshotFunction = this.vm.a(
-    this.program,
+  vm.a(
+    program,
     vmFunctionsCallback,
     true,
-    this.userInteractionElement,
-    function () {},
+    userInteractionElement,
+    () => {},
     [[], []]
-  )[0];
+  );
 
-  return new Promise(function (resolve, reject) {
-    var i = 0;
-    var refreshIntervalId = setInterval(function () {
-      if (self.vmFunctions && self.vmFunctions.asyncSnapshotFunction) {
-        clearInterval(refreshIntervalId);
-        resolve(self);
-        return;
-      }
-      if (i >= 10000) {
-        clearInterval(refreshIntervalId);
-        reject(new Error('asyncSnapshotFunction is null even after 10 seconds'));
-      }
-      i += 1;
-    }, 1);
-  });
-}
+  const snapshot = (args) => new Promise((resolve, reject) => {
+    if (!vmFunctions?.asyncSnapshotFunction) {
+      reject(new Error('[BotGuardClient]: Async snapshot function not found'));
+      return;
+    }
 
-function snapshot(args) {
-  const self = this;
-  return new Promise(function (resolve, reject) {
-    if (!self.vmFunctions || !self.vmFunctions.asyncSnapshotFunction)
-      return reject(new Error('[BotGuardClient]: Async snapshot function not found'));
-
-    self.vmFunctions.asyncSnapshotFunction(
-      function (response) { resolve(response); },
+    vmFunctions.asyncSnapshotFunction(
+      (response) => resolve(response),
       [
         args.contentBinding,
         args.signedTimestamp,
@@ -73,32 +54,42 @@ function snapshot(args) {
       ]
     );
   });
+
+  return new Promise((resolve, reject) => {
+    let attempts = 0;
+    const intervalId = setInterval(() => {
+      if (vmFunctions?.asyncSnapshotFunction) {
+        clearInterval(intervalId);
+        resolve({ snapshot });
+        return;
+      }
+      if (attempts >= 10_000) {
+        clearInterval(intervalId);
+        reject(new Error('asyncSnapshotFunction is null even after 10 seconds'));
+        return;
+      }
+      attempts += 1;
+    }, 1);
+  });
 }
 
-function runBotGuard(challengeData) {
+async function runBotGuard(challengeData) {
   const interpreterJavascript =
-    challengeData.interpreterJavascript &&
-    challengeData.interpreterJavascript.privateDoNotAccessOrElseSafeScriptWrappedValue;
+    challengeData.interpreterJavascript?.privateDoNotAccessOrElseSafeScriptWrappedValue;
 
-  if (interpreterJavascript) {
-    new Function(interpreterJavascript)();
-  } else {
+  if (!interpreterJavascript) {
     throw new Error('Could not load BotGuard VM');
   }
+  new Function(interpreterJavascript)();
 
   const webPoSignalOutput = [];
-  return loadBotGuard({
+  const botguard = await loadBotGuard({
     globalName: challengeData.globalName,
-    globalObj: this,
+    globalObj: globalThis,
     program: challengeData.program
-  }).then(function (botguard) {
-    return botguard.snapshot({ webPoSignalOutput: webPoSignalOutput });
-  }).then(function (botguardResponse) {
-    return {
-      webPoSignalOutput: webPoSignalOutput,
-      botguardResponse: botguardResponse
-    };
   });
+  const botguardResponse = await botguard.snapshot({ webPoSignalOutput });
+  return { webPoSignalOutput, botguardResponse };
 }
 
 function obtainPoToken(webPoSignalOutput, integrityToken, identifier) {
