@@ -155,8 +155,9 @@ internal object YouTubeShortsAndDiscoveryService {
                     val parsed = YouTubeSearchParsers.parseVideoRenderers(html, "Recommended")
                         .filter { !YouTubeUtils.isForeignLanguageContent(it.title, it.channelName) }
                     if (parsed.isNotEmpty()) {
-                        YouTubeSearchClient.putCache(cacheKey, parsed)
-                        return@withContext parsed
+                        val enriched = YouTubeLiveSearchService.enrichGenericChannelNames(parsed)
+                        YouTubeSearchClient.putCache(cacheKey, enriched)
+                        return@withContext enriched
                     }
                 }
             }
@@ -244,7 +245,7 @@ internal object YouTubeShortsAndDiscoveryService {
                                     creatorShorts.add(
                                         v.copy(
                                             category = "Shorts",
-                                            channelName = if (v.channelName.isBlank() || v.channelName.equals("YouTube", ignoreCase = true)) creator else v.channelName,
+                                            channelName = if (YouTubeSearchParsers.isGenericChannelName(v.channelName)) creator else v.channelName,
                                             durationText = if (v.durationText.isBlank() || v.durationText == "10:00") "0:45" else v.durationText
                                         )
                                     )

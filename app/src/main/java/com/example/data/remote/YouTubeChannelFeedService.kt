@@ -373,7 +373,7 @@ internal object YouTubeChannelFeedService {
 
                         // Parse direct channel videos
                         val parsed = YouTubeSearchParsers.parseVideoRenderers(html, trimmed)
-                            .map { it.copy(channelName = if (it.channelName.isBlank() || it.channelName == "YouTube") trimmed else it.channelName) }
+                            .map { it.copy(channelName = if (YouTubeSearchParsers.isGenericChannelName(it.channelName)) trimmed else it.channelName) }
                             .filter { !YouTubeUtils.isForeignLanguageContent(it.title, it.channelName) }
                         if (parsed.isNotEmpty()) {
                             accumulated.addAll(parsed)
@@ -391,7 +391,7 @@ internal object YouTubeChannelFeedService {
         if (accumulated.size < 5) {
             try {
                 val sortedWeb = YouTubeLiveSearchService.searchWebHtmlInternal(trimmed, sortByUploadDate = true)
-                    .map { if (it.channelName.isBlank() || it.channelName == "YouTube") it.copy(channelName = trimmed) else it }
+                    .map { if (YouTubeSearchParsers.isGenericChannelName(it.channelName)) it.copy(channelName = trimmed) else it }
                     .filter { isMatchingChannel(it, trimmed) || it.title.lowercase().contains(baseTrimmed.lowercase()) }
                 accumulated.addAll(sortedWeb)
             } catch (e: Exception) { }

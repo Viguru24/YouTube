@@ -66,6 +66,9 @@ interface VideoDao {
     @Query("UPDATE videos SET lastWatchedTimestamp = :timestamp, lastPositionSeconds = :lastPos WHERE youtubeId = :youtubeId")
     suspend fun updateWatchHistory(youtubeId: String, timestamp: Long, lastPos: Int)
 
+    @Query("UPDATE videos SET title = :title, channelName = :channelName WHERE youtubeId = :youtubeId")
+    suspend fun updateVideoMetadata(youtubeId: String, title: String, channelName: String)
+
     @Query("SELECT * FROM videos WHERE isDownloaded = 1 ORDER BY addedTimestamp DESC")
     fun getDownloadedVideos(): Flow<List<VideoEntity>>
 

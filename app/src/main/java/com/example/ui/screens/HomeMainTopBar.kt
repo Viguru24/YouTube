@@ -323,7 +323,7 @@ internal fun HomeMainTopBar(
                                 DropdownMenuItem(
                                     text = {
                                         Text(
-                                            text = "🎛️ Sort & Filters ($activeSortDisplayLabel)",
+                                            text = if (hasActiveFilter) "🎛️ Filters (Active)" else "🎛️ Filters",
                                             fontWeight = FontWeight.SemiBold
                                         )
                                     },

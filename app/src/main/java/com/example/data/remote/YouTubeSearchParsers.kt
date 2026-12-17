@@ -20,6 +20,142 @@ import java.util.regex.Pattern
 
 
 internal object YouTubeSearchParsers {
+    fun isGenericChannelName(name: String): Boolean {
+        val clean = name.trim()
+        return clean.isBlank() ||
+            clean.equals("YouTube", ignoreCase = true) ||
+            clean.equals("YouTube Channel", ignoreCase = true) ||
+            clean.equals("Recommended", ignoreCase = true) ||
+            clean.equals("Search", ignoreCase = true) ||
+            clean.equals("Channel", ignoreCase = true) ||
+            clean.equals("General", ignoreCase = true) ||
+            clean.equals("Shorts", ignoreCase = true)
+    }
+
+    fun isGenericVideoTitle(title: String, youtubeId: String = ""): Boolean {
+        val clean = title.trim()
+        return clean.isBlank() ||
+            clean.equals("YouTube Video", ignoreCase = true) ||
+            clean.equals("Favorite", ignoreCase = true) ||
+            clean.equals("YouTube Short", ignoreCase = true) ||
+            (youtubeId.isNotBlank() && (
+                clean.equals("YouTube Video ($youtubeId)", ignoreCase = true) ||
+                clean.equals("Video $youtubeId", ignoreCase = true)
+            ))
+    }
+
+    private fun extractChannelFromAvatarOrLabel(label: String?): String? {
+        val trimmed = label?.trim() ?: return null
+        if (trimmed.isBlank()) return null
+        val prefix = "Go to channel "
+        if (trimmed.startsWith(prefix, ignoreCase = true)) {
+            val rest = trimmed.substring(prefix.length).trim()
+            if (rest.isNotBlank() && !isGenericChannelName(rest)) return YouTubeSearchFeedParsers.cleanText(rest)
+        }
+        val dashMarker = "Go to channel - "
+        val dashIdx = trimmed.indexOf(dashMarker, ignoreCase = true)
+        if (dashIdx >= 0) {
+            val rest = trimmed.substring(dashIdx + dashMarker.length)
+                .substringBefore(" - ")
+                .trim()
+            if (rest.isNotBlank() && !isGenericChannelName(rest)) return YouTubeSearchFeedParsers.cleanText(rest)
+        }
+        return null
+    }
+
+    private fun extractChannelFromTitleAccessibility(label: String?, title: String): String? {
+        val raw = label?.trim() ?: return null
+        if (raw.isBlank()) return null
+        val afterTitle = if (title.isNotBlank() && raw.startsWith(title, ignoreCase = true)) {
+            raw.substring(title.length).trim()
+        } else {
+            raw
+        }
+        val byIdx = afterTitle.indexOf(" by ", ignoreCase = true)
+        val candidateSource = when {
+            byIdx >= 0 -> afterTitle.substring(byIdx + 4)
+            afterTitle.startsWith("by ", ignoreCase = true) -> afterTitle.substring(3)
+            else -> return null
+        }
+        val stopMatch = Regex(
+            """\s+\d+(?:,\d+)*(?:\.\d+)?[KMB]?\s+(?:views?|watching)|\s+Streamed\b|\s+Premiered\b|\s+\d+\s+(?:seconds?|minutes?|hours?|days?|weeks?|months?|years?)\s+ago\b""",
+            RegexOption.IGNORE_CASE
+        ).find(candidateSource)
+        val candidate = (if (stopMatch != null) candidateSource.substring(0, stopMatch.range.first) else candidateSource).trim()
+        return if (candidate.isNotBlank() && !isGenericChannelName(candidate)) YouTubeSearchFeedParsers.cleanText(candidate) else null
+    }
+
+    private fun isViewsPart(txt: String, accessLabel: String, allowBareNumber: Boolean = true): Boolean {
+        return txt.contains("view", ignoreCase = true) ||
+            txt.contains("watching", ignoreCase = true) ||
+            accessLabel.contains("view", ignoreCase = true) ||
+            accessLabel.contains("watching", ignoreCase = true) ||
+            (allowBareNumber && txt.matches(Regex("""^[\d,\.]+\s*[KMB]?$""", RegexOption.IGNORE_CASE)))
+    }
+
+    private fun isTimePart(txt: String, accessLabel: String): Boolean {
+        val timeRegex = Regex(
+            """^\d+\s*(s|sec|seconds?|m|min|minutes?|h|hr|hours?|d|days?|w|wk|weeks?|mo|months?|y|yr|years?)(?:\s+ago)?$""",
+            RegexOption.IGNORE_CASE
+        )
+        fun matchesTime(s: String): Boolean {
+            val t = s.trim()
+            if (t.isBlank()) return false
+            return t.contains("ago", ignoreCase = true) ||
+                t.contains("streamed", ignoreCase = true) ||
+                t.contains("premiered", ignoreCase = true) ||
+                t.equals("yesterday", ignoreCase = true) ||
+                t.equals("today", ignoreCase = true) ||
+                t.equals("just now", ignoreCase = true) ||
+                t.equals("live", ignoreCase = true) ||
+                timeRegex.matches(t)
+        }
+        return matchesTime(txt) || matchesTime(accessLabel)
+    }
+
+    private fun isNonChannelMetaLabel(txt: String): Boolean {
+        val t = txt.trim()
+        if (t.isBlank() || t == "•" || t == "·") return true
+        return t.contains("subscriber", ignoreCase = true) ||
+            t.equals("New", ignoreCase = true) ||
+            t.equals("LIVE", ignoreCase = true) ||
+            t.matches(Regex("""^\d+\s+videos?$""", RegexOption.IGNORE_CASE)) ||
+            t.matches(Regex("""^\d+\s+episodes?$""", RegexOption.IGNORE_CASE)) ||
+            t.contains("playlist", ignoreCase = true)
+    }
+
+    private fun extractBalancedJsonObject(text: String, openBraceIndex: Int, maxLength: Int): String? {
+        if (openBraceIndex < 0 || openBraceIndex >= text.length || text[openBraceIndex] != '{') return null
+        var depth = 0
+        var inString = false
+        var escaped = false
+        val limit = (openBraceIndex + maxLength).coerceAtMost(text.length)
+        for (i in openBraceIndex until limit) {
+            val c = text[i]
+            if (inString) {
+                if (escaped) {
+                    escaped = false
+                } else if (c == '\\') {
+                    escaped = true
+                } else if (c == '"') {
+                    inString = false
+                }
+            } else {
+                when (c) {
+                    '"' -> inString = true
+                    '{' -> depth++
+                    '}' -> {
+                        depth--
+                        if (depth == 0) {
+                            return text.substring(openBraceIndex, i + 1)
+                        }
+                    }
+                }
+            }
+        }
+        return null
+    }
+
     fun findContinuationToken(obj: Any?): String? {
         if (obj == null) return null
         if (obj is org.json.JSONObject) {
@@ -125,9 +261,20 @@ internal object YouTubeSearchParsers {
 
                     seenIds.add(id)
                     val title = extractJsonText(r.opt("title")) ?: extractJsonText(r.opt("headline")) ?: "YouTube Video"
-                    val channel = extractJsonText(r.opt("ownerText"))
-                        ?: extractJsonText(r.opt("longBylineText"))
-                        ?: extractJsonText(r.opt("shortBylineText"))
+                    val avatarLabel = r.optJSONObject("channelThumbnailSupportedRenderers")
+                        ?.optJSONObject("channelThumbnailWithLinkRenderer")
+                        ?.optJSONObject("accessibility")
+                        ?.optJSONObject("accessibilityData")
+                        ?.optString("label")
+                    val titleAccessLabel = r.optJSONObject("title")
+                        ?.optJSONObject("accessibility")
+                        ?.optJSONObject("accessibilityData")
+                        ?.optString("label")
+                    val channel = extractJsonText(r.opt("ownerText"))?.takeIf { it.isNotBlank() }
+                        ?: extractJsonText(r.opt("longBylineText"))?.takeIf { it.isNotBlank() }
+                        ?: extractJsonText(r.opt("shortBylineText"))?.takeIf { it.isNotBlank() }
+                        ?: extractChannelFromAvatarOrLabel(avatarLabel)
+                        ?: extractChannelFromTitleAccessibility(titleAccessLabel, title)
                         ?: defaultCategory
 
                     var dur = extractJsonText(r.opt("lengthText")) ?: ""
@@ -184,7 +331,7 @@ internal object YouTubeSearchParsers {
                 }
             }
 
-            // 2. Modern Lockup View Model (Channel Pages & Modern Grids)
+            // 2. Modern Lockup View Model (Channel Pages, Search & Modern Grids)
             val lvm = obj.optJSONObject("lockupViewModel")
             if (lvm != null) {
                 val id = lvm.optString("contentId", "")
@@ -195,7 +342,13 @@ internal object YouTubeSearchParsers {
                         seenIds.add(contentId)
                         val meta = lvm.optJSONObject("metadata")?.optJSONObject("lockupMetadataViewModel")
                         val title = extractJsonText(meta?.opt("title")) ?: "YouTube Video"
-                        val channel = defaultCategory
+
+                        val avatarLabel = meta?.optJSONObject("image")
+                            ?.optJSONObject("decoratedAvatarViewModel")
+                            ?.optJSONObject("rendererContext")
+                            ?.optJSONObject("accessibilityContext")
+                            ?.optString("label")
+                        val avatarChannel = extractChannelFromAvatarOrLabel(avatarLabel)
 
                         var dur = ""
                         var isLive = false
@@ -235,6 +388,7 @@ internal object YouTubeSearchParsers {
 
                         var publishedText = ""
                         var viewText = ""
+                        var rowChannel = ""
                         val contentMeta = meta?.optJSONObject("metadata")?.optJSONObject("contentMetadataViewModel")
                         val rows = contentMeta?.optJSONArray("metadataRows")
                         if (rows != null) {
@@ -245,22 +399,39 @@ internal object YouTubeSearchParsers {
                                     val part = parts.optJSONObject(p) ?: continue
                                     val txt = extractJsonText(part.opt("text")) ?: ""
                                     val accessLabel = part.optString("accessibilityLabel", "")
-                                    if (txt.contains("view", ignoreCase = true) || accessLabel.contains("view", ignoreCase = true) || txt.matches(Regex("""^[\d,\.]+\s*[KMB]?$""", RegexOption.IGNORE_CASE))) {
-                                        val candidate = if (txt.isNotBlank() && (txt.contains("view", ignoreCase = true) || txt.matches(Regex("""^[\d,\.]+\s*[KMB]?$""", RegexOption.IGNORE_CASE)))) txt else accessLabel
+                                        .ifBlank { part.optJSONObject("accessibilityContext")?.optString("label", "") ?: "" }
+                                    val allowBareNumber = j > 0 || rows.length() == 1
+                                    if (isViewsPart(txt, accessLabel, allowBareNumber)) {
+                                        val candidate = if (txt.isNotBlank() && (txt.contains("view", ignoreCase = true) || txt.contains("watching", ignoreCase = true) || txt.matches(Regex("""^[\d,\.]+\s*[KMB]?$""", RegexOption.IGNORE_CASE)))) txt else accessLabel
                                         viewText = com.example.util.YouTubeUtils.formatViewCountText(candidate)
-                                    } else {
+                                    } else if (isTimePart(txt, accessLabel)) {
                                         val candidateTime = if (accessLabel.isNotBlank() && (accessLabel.contains("ago", ignoreCase = true) || accessLabel.contains("stream", ignoreCase = true) || accessLabel.contains("yesterday", ignoreCase = true) || accessLabel.contains("today", ignoreCase = true))) {
                                             accessLabel
-                                        } else if (txt.isNotBlank() && (txt.contains("ago", ignoreCase = true) || txt.contains("stream", ignoreCase = true) || txt.contains("yesterday", ignoreCase = true) || txt.contains("today", ignoreCase = true) || Regex("""\b\d+\s*[smhdw]\b""", RegexOption.IGNORE_CASE).containsMatchIn(txt))) {
+                                        } else if (txt.isNotBlank()) {
                                             txt
                                         } else ""
                                         if (candidateTime.isNotBlank()) {
                                             publishedText = candidateTime
                                         }
+                                    } else if (!isNonChannelMetaLabel(txt) && !isGenericChannelName(txt)) {
+                                        if (j == 0 && rows.length() >= 2 && rowChannel.isBlank()) {
+                                            rowChannel = txt
+                                        } else if (rowChannel.isBlank()) {
+                                            rowChannel = txt
+                                        }
                                     }
                                 }
                             }
                         }
+
+                        val lvmAccessLabel = lvm.optJSONObject("rendererContext")
+                            ?.optJSONObject("accessibilityContext")
+                            ?.optString("label")
+                        val channel = avatarChannel?.takeIf { !isGenericChannelName(it) }
+                            ?: rowChannel.takeIf { it.isNotBlank() && !isGenericChannelName(it) }
+                            ?: extractChannelFromAvatarOrLabel(lvmAccessLabel)
+                            ?: extractChannelFromTitleAccessibility(lvmAccessLabel, title)
+                            ?: defaultCategory
 
                         if (isLive || publishedText.contains("live", ignoreCase = true)) {
                             publishedText = "LIVE"
@@ -352,23 +523,28 @@ internal object YouTubeSearchParsers {
         val results = mutableListOf<VideoEntity>()
         val seenIds = mutableSetOf<String>()
 
-        // 1. Try parsing ytInitialData JSON if size is safe (< 1.8 MB)
+        // 1. Try parsing ytInitialData JSON via balanced-brace extractor (up to 4.5 MB)
         try {
             val keyMatch = Pattern.compile(""""INNERTUBE_API_KEY":\s*"([^"]+)"""").matcher(html)
             if (keyMatch.find()) {
                 YouTubeSearchClient.innerTubeApiKey = keyMatch.group(1) ?: YouTubeSearchClient.innerTubeApiKey
             }
-            val initialDataPattern = Pattern.compile("""(?:var\s+ytInitialData\s*=\s*|ytInitialData\s*=\s*)(\{.+?\});(?:</script>|\n)""")
-            val matcher = initialDataPattern.matcher(html)
-            if (matcher.find()) {
-                val jsonStr = matcher.group(1)
-                if (!jsonStr.isNullOrBlank() && jsonStr.length < 1_800_000) {
-                    val jsonObj = org.json.JSONObject(jsonStr)
-                    YouTubeSearchClient.lastSearchContinuationToken = findContinuationToken(jsonObj)
-                    walkJsonTree(jsonObj, seenIds, defaultCategory, results, depth = 0)
-                    if (results.isNotEmpty()) {
-                        return results
+            val initialMarkers = listOf("var ytInitialData =", "window[\"ytInitialData\"] =", "ytInitialData =")
+            for (marker in initialMarkers) {
+                val markerIdx = html.indexOf(marker)
+                if (markerIdx >= 0) {
+                    var braceIdx = markerIdx + marker.length
+                    while (braceIdx < html.length && html[braceIdx].isWhitespace()) braceIdx++
+                    val jsonStr = extractBalancedJsonObject(html, braceIdx, 4_500_000)
+                    if (!jsonStr.isNullOrBlank()) {
+                        val jsonObj = org.json.JSONObject(jsonStr)
+                        YouTubeSearchClient.lastSearchContinuationToken = findContinuationToken(jsonObj)
+                        walkJsonTree(jsonObj, seenIds, defaultCategory, results, depth = 0)
+                        if (results.isNotEmpty()) {
+                            return results
+                        }
                     }
+                    break
                 }
             }
         } catch (t: Throwable) {
@@ -380,55 +556,30 @@ internal object YouTubeSearchParsers {
             }
         }
 
-        // 2. High-speed, zero-allocation Regex Parser (used as fallback or for large HTML)
+        // 2. Balanced-brace per-renderer JSON fallback (extracts complete nested JSON for each videoRenderer/lockupViewModel)
         try {
-            val blockRegex = Pattern.compile(""""(?:videoRenderer|gridVideoRenderer|compactVideoRenderer)"\s*:\s*\{([^}]+(?:\{[^{}]*\}[^}]+)*)\}""")
-            val blockMatcher = blockRegex.matcher(html)
-            while (blockMatcher.find() && results.size < 30) {
-                val block = blockMatcher.group(1) ?: continue
-                if (block.contains("MEMBERS_ONLY", ignoreCase = true) ||
-                    block.contains("Members only", ignoreCase = true) ||
-                    block.contains("sponsor_button", ignoreCase = true) ||
-                    block.contains("upcomingEventData", ignoreCase = true)) {
-                    continue
+            val rendererPattern = Pattern.compile(""""(videoRenderer|gridVideoRenderer|compactVideoRenderer|reelItemRenderer|lockupViewModel|shortsLockupViewModel)"\s*:\s*\{""")
+            val matcher = rendererPattern.matcher(html)
+            var searchPos = 0
+            while (searchPos < html.length && results.size < 60 && matcher.find(searchPos)) {
+                val key = matcher.group(1) ?: break
+                val braceIdx = matcher.end() - 1
+                val objStr = extractBalancedJsonObject(html, braceIdx, 24_000)
+                if (!objStr.isNullOrBlank()) {
+                    try {
+                        val wrapper = org.json.JSONObject().put(key, org.json.JSONObject(objStr))
+                        walkJsonTree(wrapper, seenIds, defaultCategory, results, depth = 0)
+                        searchPos = braceIdx + objStr.length
+                        continue
+                    } catch (_: Throwable) { }
                 }
-                val idMatcher = Pattern.compile(""""videoId"\s*:\s*"([a-zA-Z0-9_-]{11})"""").matcher(block)
-                if (idMatcher.find()) {
-                    val id = idMatcher.group(1) ?: continue
-                    if (!seenIds.contains(id)) {
-                        seenIds.add(id)
-                        val titleMatcher = Pattern.compile(""""title"\s*:\s*\{\s*(?:"runs"\s*:\s*\[\s*\{\s*"text"\s*:\s*"([^"]+)"|"simpleText"\s*:\s*"([^"]+)")""").matcher(block)
-                        val ownerMatcher = Pattern.compile(""""(?:longBylineText|shortBylineText|ownerText)"\s*:\s*\{\s*(?:"runs"\s*:\s*\[\s*\{\s*"text"\s*:\s*"([^"]+)"|"simpleText"\s*:\s*"([^"]+)")""").matcher(block)
-                        val pubMatcher = Pattern.compile(""""publishedTimeText"\s*:\s*\{\s*(?:"simpleText"\s*:\s*"([^"]+)"|"runs"\s*:\s*\[\s*\{\s*"text"\s*:\s*"([^"]+)")""").matcher(block)
-                        val viewMatcher = Pattern.compile(""""viewCountText"\s*:\s*\{\s*(?:"simpleText"\s*:\s*"([^"]+)"|"runs"\s*:\s*\[\s*\{\s*"text"\s*:\s*"([^"]+)")""").matcher(block)
-                        val lengthMatcher = Pattern.compile(""""(?:lengthText|thumbnailOverlays)"\s*:\s*\{\s*(?:"simpleText"\s*:\s*"([^"]+)"|"runs"\s*:\s*\[\s*\{\s*"text"\s*:\s*"([^"]+)")""").matcher(block)
-
-                        val title = if (titleMatcher.find()) YouTubeSearchFeedParsers.cleanText(titleMatcher.group(1) ?: titleMatcher.group(2) ?: "") else "YouTube Video"
-                        val channel = if (ownerMatcher.find()) YouTubeSearchFeedParsers.cleanText(ownerMatcher.group(1) ?: ownerMatcher.group(2) ?: "") else defaultCategory
-                        val publishedText = if (pubMatcher.find()) YouTubeSearchFeedParsers.cleanText(pubMatcher.group(1) ?: pubMatcher.group(2) ?: "") else ""
-                        val rawViewText = if (viewMatcher.find()) YouTubeSearchFeedParsers.cleanText(viewMatcher.group(1) ?: viewMatcher.group(2) ?: "") else ""
-                        val viewText = com.example.util.YouTubeUtils.formatViewCountText(rawViewText)
-                        val duration = if (lengthMatcher.find()) YouTubeSearchFeedParsers.cleanText(lengthMatcher.group(1) ?: lengthMatcher.group(2) ?: "") else ""
-
-                        if (title.isNotBlank() && title != "YouTube Video" && !YouTubeUtils.isForeignLanguageContent(title, channel)) {
-                            results.add(
-                                VideoEntity(
-                                    youtubeId = id,
-                                    title = title,
-                                    channelName = channel,
-                                    thumbnailUrl = YouTubeUtils.getThumbnailUrl(id),
-                                    durationText = duration,
-                                    category = defaultCategory,
-                                    publishedTimeText = publishedText,
-                                    viewCountText = viewText
-                                )
-                            )
-                        }
-                    }
-                }
+                searchPos = matcher.end()
+            }
+            if (results.isNotEmpty()) {
+                return results
             }
         } catch (t: Throwable) {
-            YouTubeSearchClient.logD("YouTubeLiveSearchService", "Regex block parse error: ${t.message}")
+            YouTubeSearchClient.logD("YouTubeLiveSearchService", "Balanced renderer fallback error: ${t.message}")
         }
 
         // 3. Fast Shorts Regex Parser fallback

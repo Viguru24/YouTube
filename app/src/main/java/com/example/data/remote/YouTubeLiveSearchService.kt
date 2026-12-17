@@ -20,13 +20,96 @@ import java.util.regex.Pattern
 
 
 object YouTubeLiveSearchService {
+    private val oEmbedCache = java.util.concurrent.ConcurrentHashMap<String, Pair<String, String>>()
+
+    fun isGenericChannelName(name: String): Boolean = YouTubeSearchParsers.isGenericChannelName(name)
+
+    fun isGenericVideoTitle(title: String, youtubeId: String = ""): Boolean =
+        YouTubeSearchParsers.isGenericVideoTitle(title, youtubeId)
+
+    internal fun parseVideoRenderers(html: String, defaultCategory: String): List<VideoEntity> =
+        YouTubeSearchParsers.parseVideoRenderers(html, defaultCategory)
+
+    suspend fun fetchOEmbedMetadata(videoId: String): Pair<String, String>? = withContext(Dispatchers.IO) {
+        val cleanId = videoId.trim()
+        if (cleanId.length != 11) return@withContext null
+        oEmbedCache[cleanId]?.let { return@withContext it }
+
+        try {
+            val url = "https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=$cleanId&format=json"
+            val request = Request.Builder()
+                .url(url)
+                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36")
+                .build()
+            YouTubeSearchClient.client.newCall(request).execute().use { response ->
+                if (response.isSuccessful) {
+                    val body = response.body?.string().orEmpty()
+                    if (body.isNotBlank()) {
+                        val obj = org.json.JSONObject(body)
+                        val author = YouTubeSearchFeedParsers.cleanText(obj.optString("author_name", "").trim())
+                        val title = YouTubeSearchFeedParsers.cleanText(obj.optString("title", "").trim())
+                        if (author.isNotBlank() && !isGenericChannelName(author)) {
+                            val pair = Pair(title, author)
+                            oEmbedCache[cleanId] = pair
+                            return@withContext pair
+                        }
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            YouTubeSearchClient.logD("YouTubeLiveSearchService", "oEmbed lookup error for '$cleanId': ${e.message}")
+        }
+        null
+    }
+
+    suspend fun enrichGenericChannelNames(videos: List<VideoEntity>, maxToEnrich: Int = 15): List<VideoEntity> = withContext(Dispatchers.IO) {
+        val targetIds = videos
+            .filter { isGenericChannelName(it.channelName) && it.youtubeId.length == 11 }
+            .map { it.youtubeId }
+            .distinct()
+            .take(maxToEnrich)
+
+        if (targetIds.isEmpty()) return@withContext videos
+
+        val sem = Semaphore(6)
+        val resolved = java.util.concurrent.ConcurrentHashMap<String, Pair<String, String>>()
+        kotlinx.coroutines.withTimeoutOrNull(2500L) {
+            kotlinx.coroutines.coroutineScope {
+                targetIds.map { vid ->
+                    async {
+                        sem.withPermit {
+                            fetchOEmbedMetadata(vid)?.let { meta ->
+                                resolved[vid] = meta
+                            }
+                        }
+                    }
+                }.awaitAll()
+            }
+        }
+
+        if (resolved.isEmpty()) return@withContext videos
+
+        videos.map { v ->
+            val meta = resolved[v.youtubeId]
+            if (meta != null) {
+                val (resolvedTitle, resolvedAuthor) = meta
+                v.copy(
+                    channelName = if (isGenericChannelName(v.channelName)) resolvedAuthor else v.channelName,
+                    title = if (isGenericVideoTitle(v.title, v.youtubeId) && resolvedTitle.isNotBlank()) resolvedTitle else v.title
+                )
+            } else {
+                v
+            }
+        }
+    }
+
     suspend fun fetchSearchContinuationBatch(token: String, seenIds: MutableSet<String>, maxResults: Int = 35): List<VideoEntity> = withContext(Dispatchers.IO) {
         val results = mutableListOf<VideoEntity>()
         try {
-            val url = "https://www.youtube.com/youtubei/v1/search?key=$YouTubeSearchClient.innerTubeApiKey&prettyPrint=false"
+            val url = "https://www.youtube.com/youtubei/v1/search?key=${YouTubeSearchClient.innerTubeApiKey}&prettyPrint=false"
             val bodyObj = org.json.JSONObject().apply {
                 put("context", org.json.JSONObject().apply {
-                    put("YouTubeSearchClient.client", org.json.JSONObject().apply {
+                    put("client", org.json.JSONObject().apply {
                         put("clientName", "WEB")
                         put("clientVersion", "2.20240901.01.00")
                         put("hl", "en")
@@ -55,7 +138,7 @@ object YouTubeLiveSearchService {
         } catch (e: Exception) {
             YouTubeSearchClient.logD("YouTubeLiveSearchService", "Continuation fetch error: ${e.message}")
         }
-        results
+        enrichGenericChannelNames(results)
     }
 
     /**
@@ -366,8 +449,9 @@ object YouTubeLiveSearchService {
             }
         }
 
-        YouTubeSearchClient.putCache(cacheKey, finalResults)
-        return@withContext finalResults
+        val enrichedResults = enrichGenericChannelNames(finalResults)
+        YouTubeSearchClient.putCache(cacheKey, enrichedResults)
+        return@withContext enrichedResults
     }
 
     /**

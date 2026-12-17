@@ -75,11 +75,6 @@ fun VideoCard(
     val thresholdPx = 90f * density
     val edgeThresholdPx = 55f * density
 
-    fun formatDisplayChannelName(name: String): String {
-        val trimmed = name.trim()
-        return if (trimmed.length > 20) trimmed.take(18) + "…" else trimmed
-    }
-
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -172,8 +167,8 @@ fun VideoCard(
                         val isLeftEdge = startX <= edgeThresholdPx
                         val isRightEdge = startX >= (cardWidth - edgeThresholdPx)
 
-                        // Never intercept touches in the top-right button area (Quick Delete X, Menu & Star)
-                        if (startX >= (cardWidth - 70f * density) && down.position.y <= 40f * density) {
+                        // Never intercept touches in the bottom-right action strip (Star, Quick Delete X, Menu)
+                        if (startX >= (cardWidth - 110f * density) && down.position.y >= (size.height - 44f * density)) {
                             return@awaitEachGesture
                         }
 
@@ -254,163 +249,177 @@ fun VideoCard(
             elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
         ) {
             val isShort = com.example.util.YouTubeUtils.isShortVideo(video)
+            val displayChannel = video.channelName.trim()
 
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.Top
+                    .padding(horizontal = 8.dp, vertical = 8.dp)
             ) {
-                // 1. Thumbnail on the LEFT (16:9 ratio, width = 138.dp, height = 78.dp)
-                Box(
-                    modifier = Modifier
-                        .width(if (isShort) 84.dp else 138.dp)
-                        .aspectRatio(if (isShort) 9f / 16f else 16f / 9f)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(Color.Black)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.Top
                 ) {
-                    val sanitizedThumb = remember(video.youtubeId, video.thumbnailUrl) {
-                        val raw = video.thumbnailUrl.orEmpty()
-                        when {
-                            raw.isBlank() -> com.example.util.YouTubeUtils.getThumbnailUrl(video.youtubeId)
-                            raw.contains("hq720.jpg") -> raw.replace("hq720.jpg", "hqdefault.jpg")
-                            else -> raw
-                        }
-                    }
-
-                    AsyncImage(
-                        model = ImageRequest.Builder(context)
-                            .data(sanitizedThumb)
-                            .crossfade(100)
-                            .diskCachePolicy(CachePolicy.ENABLED)
-                            .memoryCachePolicy(CachePolicy.ENABLED)
-                            .build(),
-                        contentDescription = video.title,
-                        modifier = Modifier.fillMaxSize(),
-                        contentScale = ContentScale.Crop
-                    )
-
-                    // Published Time / Recency Badge Top Left (e.g. 1S, 5M, 9H, 1D, LIVE 🔴)
-                    val compactTime = remember(video.publishedTimeText) {
-                        com.example.util.YouTubeUtils.formatCompactTime(video.publishedTimeText, defaultIfMissing = "")
-                    }
-                    if (compactTime.isNotBlank()) {
-                        val isLive = compactTime.equals("LIVE", ignoreCase = true)
-                        Box(
-                            modifier = Modifier
-                                .padding(3.dp)
-                                .align(Alignment.TopStart)
-                                .background(
-                                    if (isLive) YouTubeRed.copy(alpha = 0.9f) else Color.Black.copy(alpha = 0.75f),
-                                    RoundedCornerShape(3.dp)
-                                )
-                                .padding(horizontal = 3.5.dp, vertical = 1.5.dp)
-                        ) {
-                            Text(
-                                text = if (isLive) "LIVE 🔴" else compactTime,
-                                color = Color.White,
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-
-                    // Watched progress bar along bottom edge of thumbnail
-                    val durationSec = remember(video.durationText) {
-                        com.example.util.YouTubeUtils.parseFormattedTimeToSeconds(video.durationText)
-                    }
-                    val progressFraction = remember(video.lastPositionSeconds, video.lastWatchedTimestamp, durationSec) {
-                        when {
-                            durationSec > 0 && video.lastPositionSeconds > 0 -> {
-                                (video.lastPositionSeconds.toFloat() / durationSec.toFloat()).coerceIn(0.05f, 1f)
+                    // 1. Compact Thumbnail on the LEFT (16:9 ratio, width = 108.dp) so text gets full priority
+                    Box(
+                        modifier = Modifier
+                            .width(if (isShort) 70.dp else 108.dp)
+                            .aspectRatio(if (isShort) 9f / 16f else 16f / 9f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color.Black)
+                    ) {
+                        val sanitizedThumb = remember(video.youtubeId, video.thumbnailUrl) {
+                            val raw = video.thumbnailUrl.orEmpty()
+                            when {
+                                raw.isBlank() -> com.example.util.YouTubeUtils.getThumbnailUrl(video.youtubeId)
+                                raw.contains("hq720.jpg") -> raw.replace("hq720.jpg", "hqdefault.jpg")
+                                else -> raw
                             }
-                            video.lastWatchedTimestamp > 0L -> 1f
-                            else -> 0f
                         }
-                    }
 
-                    // Duration Badge Bottom Right
-                    if (video.durationText.isNotBlank()) {
-                        Box(
-                            modifier = Modifier
-                                .padding(end = 3.dp, bottom = if (progressFraction > 0f) 5.dp else 3.dp)
-                                .align(Alignment.BottomEnd)
-                                .background(
-                                    Color.Black.copy(alpha = 0.8f),
-                                    RoundedCornerShape(3.dp)
-                                )
-                                .padding(horizontal = 4.dp, vertical = 1.5.dp)
-                        ) {
-                            Text(
-                                text = video.durationText,
-                                color = Color.White,
-                                fontSize = 9.5.sp,
-                                fontWeight = FontWeight.Bold
-                            )
+                        AsyncImage(
+                            model = ImageRequest.Builder(context)
+                                .data(sanitizedThumb)
+                                .crossfade(100)
+                                .diskCachePolicy(CachePolicy.ENABLED)
+                                .memoryCachePolicy(CachePolicy.ENABLED)
+                                .build(),
+                            contentDescription = video.title,
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Crop
+                        )
+
+                        // Published Time / Recency Badge Top Left (e.g. 1S, 5M, 9H, 1D, LIVE 🔴)
+                        val compactTime = remember(video.publishedTimeText) {
+                            com.example.util.YouTubeUtils.formatCompactTime(video.publishedTimeText, defaultIfMissing = "")
                         }
-                    }
-
-                    if (progressFraction > 0f) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(2.5.dp)
-                                .align(Alignment.BottomStart)
-                                .background(Color.White.copy(alpha = 0.25f))
-                        ) {
+                        if (compactTime.isNotBlank()) {
+                            val isLive = compactTime.equals("LIVE", ignoreCase = true)
                             Box(
                                 modifier = Modifier
-                                    .fillMaxWidth(progressFraction)
-                                    .fillMaxHeight()
-                                    .background(YouTubeRed)
-                            )
+                                    .padding(3.dp)
+                                    .align(Alignment.TopStart)
+                                    .background(
+                                        if (isLive) YouTubeRed.copy(alpha = 0.9f) else Color.Black.copy(alpha = 0.75f),
+                                        RoundedCornerShape(3.dp)
+                                    )
+                                    .padding(horizontal = 3.5.dp, vertical = 1.5.dp)
+                            ) {
+                                Text(
+                                    text = if (isLive) "LIVE 🔴" else compactTime,
+                                    color = Color.White,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
+
+                        // Watched progress bar along bottom edge of thumbnail
+                        val durationSec = remember(video.durationText) {
+                            com.example.util.YouTubeUtils.parseFormattedTimeToSeconds(video.durationText)
+                        }
+                        val progressFraction = remember(video.lastPositionSeconds, video.lastWatchedTimestamp, durationSec) {
+                            when {
+                                durationSec > 0 && video.lastPositionSeconds > 0 -> {
+                                    (video.lastPositionSeconds.toFloat() / durationSec.toFloat()).coerceIn(0.05f, 1f)
+                                }
+                                video.lastWatchedTimestamp > 0L -> 1f
+                                else -> 0f
+                            }
+                        }
+
+                        // Duration Badge Bottom Right
+                        if (video.durationText.isNotBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .padding(end = 3.dp, bottom = if (progressFraction > 0f) 5.dp else 3.dp)
+                                    .align(Alignment.BottomEnd)
+                                    .background(
+                                        Color.Black.copy(alpha = 0.8f),
+                                        RoundedCornerShape(3.dp)
+                                    )
+                                    .padding(horizontal = 4.dp, vertical = 1.5.dp)
+                            ) {
+                                Text(
+                                    text = video.durationText,
+                                    color = Color.White,
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+
+                        if (progressFraction > 0f) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(2.5.dp)
+                                    .align(Alignment.BottomStart)
+                                    .background(Color.White.copy(alpha = 0.25f))
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(progressFraction)
+                                        .fillMaxHeight()
+                                        .background(YouTubeRed)
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.width(10.dp))
+
+                    // 2. Wide Video Title & Channel Name on the RIGHT (full remaining card width)
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(top = 1.dp)
+                    ) {
+                        Text(
+                            text = video.title,
+                            fontSize = 15.5.sp,
+                            lineHeight = 20.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis
+                        )
+
+                        Spacer(modifier = Modifier.height(4.dp))
+
+                        Text(
+                            text = displayChannel,
+                            fontSize = 13.sp,
+                            lineHeight = 16.sp,
+                            color = if (onChannelClick != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = if (onChannelClick != null) {
+                                Modifier.clickable { onChannelClick(video.channelName) }
+                            } else {
+                                Modifier
+                            }
+                        )
                     }
                 }
 
-                Spacer(modifier = Modifier.width(10.dp))
-
-                // 2. Video Info on the RIGHT
-                Column(
+                // 3. Bottom Footer Strip (Metadata on the left, Quick Actions on the right)
+                Row(
                     modifier = Modifier
-                        .weight(1f)
-                        .padding(top = 1.dp)
+                        .fillMaxWidth()
+                        .padding(top = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = video.title,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        lineHeight = 17.sp
-                    )
-
-                    Spacer(modifier = Modifier.height(3.dp))
-
-                    Text(
-                        text = formatDisplayChannelName(video.channelName),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (onChannelClick != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        fontWeight = FontWeight.Medium,
-                        modifier = if (onChannelClick != null) {
-                            Modifier.clickable { onChannelClick(video.channelName) }
-                        } else {
-                            Modifier
-                        }
-                    )
-
-                    Spacer(modifier = Modifier.height(2.dp))
-
                     Row(
+                        modifier = Modifier.weight(1f),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         if (video.viewCountText.isNotBlank()) {
                             Text(
                                 text = com.example.util.YouTubeUtils.formatViewCountText(video.viewCountText),
-                                style = MaterialTheme.typography.labelSmall,
+                                fontSize = 12.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1
                             )
@@ -418,55 +427,63 @@ fun VideoCard(
                         if (video.viewCountText.isNotBlank() && video.publishedTimeText.isNotBlank() && !video.publishedTimeText.equals("Latest", ignoreCase = true)) {
                             Text(
                                 text = "•",
-                                style = MaterialTheme.typography.labelSmall,
+                                fontSize = 12.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                         if (video.publishedTimeText.isNotBlank() && !video.publishedTimeText.equals("Latest", ignoreCase = true)) {
                             Text(
                                 text = video.publishedTimeText,
-                                style = MaterialTheme.typography.labelSmall,
+                                fontSize = 12.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                    }
-
-                    if (recommendationReason.isNotBlank()) {
-                        Spacer(modifier = Modifier.height(3.dp))
-                        if (recommendationReason.contains("Subscribed", ignoreCase = true)) {
-                            Icon(
-                                imageVector = Icons.Filled.Subscriptions,
-                                contentDescription = "Subscribed",
-                                tint = YouTubeRed,
-                                modifier = Modifier.size(14.dp)
-                            )
-                        } else {
-                            Text(
-                                text = recommendationReason,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = YouTubeRed,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                fontSize = 10.sp
-                            )
+                        if (recommendationReason.isNotBlank()) {
+                            if (recommendationReason.contains("Subscribed", ignoreCase = true)) {
+                                Icon(
+                                    imageVector = Icons.Filled.Subscriptions,
+                                    contentDescription = "Subscribed",
+                                    tint = YouTubeRed,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            } else {
+                                Text(
+                                    text = recommendationReason,
+                                    color = YouTubeRed,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    fontSize = 11.sp
+                                )
+                            }
                         }
                     }
-                }
 
-                // 3. Right side Actions (Quick Delete X, 3-dots menu & quick Favorite star)
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
+                        // Quick Favorite Star Toggle
+                        IconButton(
+                            onClick = {
+                                onFavoriteToggle(video)
+                                val msg = if (!video.isFavorite) "Saved to Favorites ⭐" else "Removed from Favorites"
+                                android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+                            },
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (video.isFavorite) Icons.Filled.Star else Icons.Outlined.StarBorder,
+                                contentDescription = "Favorite",
+                                tint = if (video.isFavorite) GoldStar else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+
                         Box(
                             modifier = Modifier
-                                .size(26.dp)
+                                .size(28.dp)
                                 .clip(CircleShape)
                                 .clickable { onDeleteClick(video) }
                                 .testTag("video_card_delete_x_${video.youtubeId}"),
@@ -483,7 +500,7 @@ fun VideoCard(
                         Box {
                             Box(
                                 modifier = Modifier
-                                    .size(26.dp)
+                                    .size(28.dp)
                                     .clip(CircleShape)
                                     .clickable { showMenu = true },
                                 contentAlignment = Alignment.Center
@@ -500,81 +517,64 @@ fun VideoCard(
                                 expanded = showMenu,
                                 onDismissRequest = { showMenu = false }
                             ) {
-                            DropdownMenuItem(
-                                text = { Text(if (video.isFavorite) "Remove from Favorites" else "Save to Favorites") },
-                                onClick = {
-                                    showMenu = false
-                                    onFavoriteToggle(video)
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text(if (video.isWatchLater) "Remove from Watch Later" else "Save to Watch Later") },
-                                onClick = {
-                                    showMenu = false
-                                    onWatchLaterToggle(video)
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("📁 Save as...") },
-                                onClick = {
-                                    showMenu = false
-                                    onSaveToSubject(video)
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("🚫 Not Interested") },
-                                onClick = {
-                                    showMenu = false
-                                    onNotInterested(video)
-                                    android.widget.Toast.makeText(context, "Marked as Not Interested 👎", android.widget.Toast.LENGTH_SHORT).show()
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("↗️ Share Video Link") },
-                                onClick = {
-                                    showMenu = false
-                                    val shareIntent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-                                        type = "text/plain"
-                                        putExtra(android.content.Intent.EXTRA_SUBJECT, video.title)
-                                        val link = if (isShort) "https://youtube.com/shorts/${video.youtubeId}" else "https://youtu.be/${video.youtubeId}"
-                                        putExtra(android.content.Intent.EXTRA_TEXT, "${video.title}\n$link")
+                                DropdownMenuItem(
+                                    text = { Text(if (video.isFavorite) "Remove from Favorites" else "Save to Favorites") },
+                                    onClick = {
+                                        showMenu = false
+                                        onFavoriteToggle(video)
                                     }
-                                    context.startActivity(android.content.Intent.createChooser(shareIntent, "Share Video Link"))
-                                }
-                            )
-                            HorizontalDivider()
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        "🚫 Delete Channel Permanently",
-                                        color = YouTubeRed,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                },
-                                onClick = {
-                                    showMenu = false
-                                    showDeleteChannelConfirm = true
-                                }
-                            )
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(if (video.isWatchLater) "Remove from Watch Later" else "Save to Watch Later") },
+                                    onClick = {
+                                        showMenu = false
+                                        onWatchLaterToggle(video)
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("📁 Save as...") },
+                                    onClick = {
+                                        showMenu = false
+                                        onSaveToSubject(video)
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("🚫 Not Interested") },
+                                    onClick = {
+                                        showMenu = false
+                                        onNotInterested(video)
+                                        android.widget.Toast.makeText(context, "Marked as Not Interested 👎", android.widget.Toast.LENGTH_SHORT).show()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("↗️ Share Video Link") },
+                                    onClick = {
+                                        showMenu = false
+                                        val shareIntent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                                            type = "text/plain"
+                                            putExtra(android.content.Intent.EXTRA_SUBJECT, video.title)
+                                            val link = if (isShort) "https://youtube.com/shorts/${video.youtubeId}" else "https://youtu.be/${video.youtubeId}"
+                                            putExtra(android.content.Intent.EXTRA_TEXT, "${video.title}\n$link")
+                                        }
+                                        context.startActivity(android.content.Intent.createChooser(shareIntent, "Share Video Link"))
+                                    }
+                                )
+                                HorizontalDivider()
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            "🚫 Delete Channel Permanently",
+                                            color = YouTubeRed,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    },
+                                    onClick = {
+                                        showMenu = false
+                                        showDeleteChannelConfirm = true
+                                    }
+                                )
+                            }
                         }
-                    }
-                    }
-
-                    // Quick Favorite Star Toggle
-                    IconButton(
-                        onClick = {
-                            onFavoriteToggle(video)
-                            val msg = if (!video.isFavorite) "Saved to Favorites ⭐" else "Removed from Favorites"
-                            android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
-                        },
-                        modifier = Modifier.size(28.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (video.isFavorite) Icons.Filled.Star else Icons.Outlined.StarBorder,
-                            contentDescription = "Favorite",
-                            tint = if (video.isFavorite) GoldStar else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                            modifier = Modifier.size(17.dp)
-                        )
                     }
                 }
             }

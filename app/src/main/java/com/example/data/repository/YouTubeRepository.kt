@@ -91,11 +91,25 @@ class YouTubeRepository(
         return videoDao.searchVideosDirect(query)
     }
 
+    suspend fun updateVideoMetadata(youtubeId: String, title: String, channelName: String) {
+        videoDao.updateVideoMetadata(youtubeId, title, channelName)
+    }
+
     suspend fun saveVideo(video: VideoEntity) {
         if (isChannelBlocked(video.channelName)) return
         val existing = videoDao.getVideoById(video.youtubeId)
         if (existing != null) {
+            val resolvedChannel = if (
+                com.example.data.remote.YouTubeLiveSearchService.isGenericChannelName(video.channelName) &&
+                !com.example.data.remote.YouTubeLiveSearchService.isGenericChannelName(existing.channelName)
+            ) existing.channelName else video.channelName
+            val resolvedTitle = if (
+                com.example.data.remote.YouTubeLiveSearchService.isGenericVideoTitle(video.title, video.youtubeId) &&
+                !com.example.data.remote.YouTubeLiveSearchService.isGenericVideoTitle(existing.title, existing.youtubeId)
+            ) existing.title else video.title
             val updated = video.copy(
+                title = resolvedTitle,
+                channelName = resolvedChannel,
                 lastPositionSeconds = if (video.lastPositionSeconds > 0) video.lastPositionSeconds else existing.lastPositionSeconds,
                 lastWatchedTimestamp = if (video.lastWatchedTimestamp > 0) video.lastWatchedTimestamp else existing.lastWatchedTimestamp,
                 isFavorite = existing.isFavorite,
@@ -123,7 +137,17 @@ class YouTubeRepository(
         val toInsert = filtered.map { video ->
             val existing = existingMap[video.youtubeId]
             if (existing != null) {
+                val resolvedChannel = if (
+                    com.example.data.remote.YouTubeLiveSearchService.isGenericChannelName(video.channelName) &&
+                    !com.example.data.remote.YouTubeLiveSearchService.isGenericChannelName(existing.channelName)
+                ) existing.channelName else video.channelName
+                val resolvedTitle = if (
+                    com.example.data.remote.YouTubeLiveSearchService.isGenericVideoTitle(video.title, video.youtubeId) &&
+                    !com.example.data.remote.YouTubeLiveSearchService.isGenericVideoTitle(existing.title, existing.youtubeId)
+                ) existing.title else video.title
                 video.copy(
+                    title = resolvedTitle,
+                    channelName = resolvedChannel,
                     lastPositionSeconds = if (video.lastPositionSeconds > 0) video.lastPositionSeconds else existing.lastPositionSeconds,
                     lastWatchedTimestamp = if (video.lastWatchedTimestamp > 0) video.lastWatchedTimestamp else existing.lastWatchedTimestamp,
                     isFavorite = existing.isFavorite,

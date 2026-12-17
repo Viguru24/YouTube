@@ -171,18 +171,6 @@ internal fun HomeFilterBar(
             }
 
             AnimatedVisibility(visible = isSortFiltersPanelVisible) {
-                // Exact primary sort tab order:
-                // 1st: Latest (default), 2nd: Most Viewed, then Length (Longest, Shortest), then other settings
-                val unifiedSortOptions = listOf(
-                    "🕒 Latest" to "Latest",
-                    "🔥 Most Viewed" to "Most Viewed",
-                    "🎬 Longest" to "Longest",
-                    "⚡ Shortest" to "Shortest",
-                    "⏳ Oldest" to "Oldest",
-                    "📈 Top Rated" to "Top Rated",
-                    "⭐ Recommended" to "Relevance"
-                )
-
                 var showLengthMenu by remember { mutableStateOf(false) }
                 var showDateMenu by remember { mutableStateOf(false) }
                 var showTypeMenu by remember { mutableStateOf(false) }
@@ -204,97 +192,17 @@ internal fun HomeFilterBar(
                         .padding(horizontal = 10.dp, vertical = 2.dp)
                         .testTag("unified_sort_filters_panel")
                 ) {
-                    Column(
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 6.dp),
-                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                            .padding(vertical = 6.dp, horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        // Row 1: Primary Sort Chips + Reset / Close
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(end = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            LazyRow(
-                                contentPadding = PaddingValues(start = 10.dp, end = 6.dp),
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                modifier = Modifier.weight(1f),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                items(unifiedSortOptions) { (label, sortKey) ->
-                                    val isSelected = normalizedSort == sortKey
-                                    FilterChip(
-                                        selected = isSelected,
-                                        onClick = {
-                                            onApplySortOption(sortKey)
-                                            dismissKeyboard()
-                                        },
-                                        label = {
-                                            Text(
-                                                text = label,
-                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                                fontSize = 11.sp
-                                            )
-                                        },
-                                        colors = FilterChipDefaults.filterChipColors(
-                                            selectedContainerColor = YouTubeRed,
-                                            selectedLabelColor = Color.White,
-                                            containerColor = Color(0xFF1C1C20),
-                                            labelColor = Color(0xFFD4D4D8)
-                                        ),
-                                        border = FilterChipDefaults.filterChipBorder(
-                                            enabled = true,
-                                            selected = isSelected,
-                                            borderColor = Color(0xFF2E2E34),
-                                            selectedBorderColor = YouTubeRed,
-                                            borderWidth = 1.dp,
-                                            selectedBorderWidth = 1.dp
-                                        ),
-                                        modifier = Modifier
-                                            .height(28.dp)
-                                            .testTag("search_sort_chip_$sortKey")
-                                    )
-                                }
-                            }
-                            if (hasActiveFilter) {
-                                Text(
-                                    text = "Reset",
-                                    fontSize = 11.sp,
-                                    color = YouTubeRed,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .clickable { resetAllSortAndFilters() }
-                                        .padding(horizontal = 6.dp, vertical = 4.dp)
-                                        .testTag("reset_sort_filters_btn")
-                                )
-                            }
-                            Text(
-                                text = "✕",
-                                fontSize = 12.sp,
-                                color = Color(0xFFA1A1AA),
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .clickable {
-                                        if (searchQuery.isNotEmpty()) {
-                                            onCloseFilterPanel()
-                                        } else {
-                                            onHideFilterBar()
-                                        }
-                                        dismissKeyboard()
-                                    }
-                                    .padding(horizontal = 6.dp, vertical = 4.dp)
-                            )
-                        }
-
-                        // Row 2: Compact Dropdown Filter Pills (Length, Upload Date, Type)
+                        // Single Compact Filter Row (Length, Upload Date, Type)
                         LazyRow(
-                            contentPadding = PaddingValues(horizontal = 10.dp),
+                            contentPadding = PaddingValues(start = 2.dp, end = 6.dp),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.weight(1f),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             item {
@@ -437,6 +345,37 @@ internal fun HomeFilterBar(
                                 }
                             }
                         }
+
+                        if (hasActiveFilter) {
+                            Text(
+                                text = "Reset",
+                                fontSize = 11.sp,
+                                color = YouTubeRed,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { resetAllSortAndFilters() }
+                                    .padding(horizontal = 6.dp, vertical = 4.dp)
+                                    .testTag("reset_sort_filters_btn")
+                            )
+                        }
+                        Text(
+                            text = "✕",
+                            fontSize = 12.sp,
+                            color = Color(0xFFA1A1AA),
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable {
+                                    if (searchQuery.isNotEmpty()) {
+                                        onCloseFilterPanel()
+                                    } else {
+                                        onHideFilterBar()
+                                    }
+                                    dismissKeyboard()
+                                }
+                                .padding(horizontal = 6.dp, vertical = 4.dp)
+                        )
                     }
                 }
             }

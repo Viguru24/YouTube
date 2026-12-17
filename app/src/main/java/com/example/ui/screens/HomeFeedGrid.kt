@@ -141,7 +141,7 @@ internal fun ColumnScope.HomeFeedGrid(
                         val isFilteredEmpty = hasActiveFilter && searchQuery.isEmpty() && candidateList.isNotEmpty()
                         Text(
                             text = when {
-                                isFilteredEmpty -> "No videos match your current Sort & Filters"
+                                isFilteredEmpty -> "No videos match your current filters"
                                 searchQuery.isNotEmpty() -> "Searching YouTube for '$searchQuery'..."
                                 selectedSubscribedChannel.isNotBlank() -> "Fetching latest videos for '$selectedSubscribedChannel'..."
                                 else -> "Loading $selectedCategory videos..."
@@ -165,7 +165,7 @@ internal fun ColumnScope.HomeFeedGrid(
                             ) {
                                 Icon(imageVector = Icons.Filled.Refresh, contentDescription = null)
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Reset Sort & Filters")
+                                Text("Reset Filters")
                             }
                         } else {
                             Button(
@@ -238,7 +238,7 @@ internal fun ColumnScope.HomeFeedGrid(
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(1),
                         state = gridState,
-                        contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 88.dp),
+                        contentPadding = PaddingValues(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 88.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.fillMaxSize()

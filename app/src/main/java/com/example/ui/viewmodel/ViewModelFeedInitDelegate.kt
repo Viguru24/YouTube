@@ -36,6 +36,64 @@ internal class ViewModelFeedInitDelegate(
             state.repository.cleanupStaleRecommendations()
             try { state.repository.deleteVideoById("RTWDJ1tUPKs") } catch (e: Exception) { }
         }
+        state.scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            kotlinx.coroutines.delay(1500L)
+            repairGenericChannelNamesInDb()
+        }
+    }
+
+    private suspend fun repairGenericChannelNamesInDb() {
+        try {
+            val all = state.repository.getAllVideosDirect()
+            val broken = all
+                .filter {
+                    com.example.data.remote.YouTubeLiveSearchService.isGenericChannelName(it.channelName) &&
+                        it.youtubeId.length == 11
+                }
+                .sortedWith(
+                    compareByDescending<VideoEntity> { it.isFavorite || it.isWatchLater }
+                        .thenByDescending { it.lastWatchedTimestamp > 0L }
+                        .thenByDescending { it.addedTimestamp }
+                )
+                .take(30)
+            if (broken.isEmpty()) return
+
+            val sem = kotlinx.coroutines.sync.Semaphore(6)
+            val updates = java.util.concurrent.ConcurrentHashMap<String, Pair<String, String>>()
+            kotlinx.coroutines.withTimeoutOrNull(8000L) {
+                kotlinx.coroutines.coroutineScope {
+                    broken.map { v ->
+                        async {
+                            sem.acquire()
+                            try {
+                                com.example.data.remote.YouTubeLiveSearchService.fetchOEmbedMetadata(v.youtubeId)?.let { (resTitle, resAuthor) ->
+                                    val finalTitle = if (
+                                        com.example.data.remote.YouTubeLiveSearchService.isGenericVideoTitle(v.title, v.youtubeId) &&
+                                        resTitle.isNotBlank()
+                                    ) resTitle else v.title
+                                    state.repository.updateVideoMetadata(v.youtubeId, finalTitle, resAuthor)
+                                    updates[v.youtubeId] = Pair(finalTitle, resAuthor)
+                                }
+                            } finally {
+                                sem.release()
+                            }
+                        }
+                    }.awaitAll()
+                }
+            }
+
+            if (updates.isNotEmpty()) {
+                fun applyUpdates(list: List<VideoEntity>): List<VideoEntity> = list.map { item ->
+                    val u = updates[item.youtubeId]
+                    if (u != null) item.copy(title = u.first, channelName = u.second) else item
+                }
+                state._categoryVideos.value = applyUpdates(state._categoryVideos.value)
+                state._liveSearchResults.value = applyUpdates(state._liveSearchResults.value)
+                state._shortsQueue.value = applyUpdates(state._shortsQueue.value)
+            }
+        } catch (e: Exception) {
+            android.util.Log.w("YouTubeViewModel", "repairGenericChannelNamesInDb error: ${e.message}")
+        }
     }
     fun replenishFeedBufferAsync() {
         state.scope.launch(kotlinx.coroutines.Dispatchers.IO) {

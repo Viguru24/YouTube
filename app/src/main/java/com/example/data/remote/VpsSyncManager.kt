@@ -279,8 +279,8 @@ object VpsSyncManager {
                             System.currentTimeMillis()
                         }
 
-                        val title = item.optString("title", "Video $vid")
-                        val channel = item.optString("channel", "YouTube")
+                        val title = item.optString("title", "").trim().ifBlank { "Video $vid" }
+                        val channel = item.optString("channel", "").trim().ifBlank { "YouTube" }
                         val thumb = item.optString("thumbnail", "https://img.youtube.com/vi/$vid/hqdefault.jpg")
                         val duration = item.optString("duration", "10:00")
 
@@ -289,6 +289,17 @@ object VpsSyncManager {
                             val newTimestamp = maxOf(existing.lastWatchedTimestamp, watchedAt)
                             val newPos = if (pos > 0) maxOf(existing.lastPositionSeconds, pos) else existing.lastPositionSeconds
                             videoDao.updateWatchHistory(vid, newTimestamp, newPos)
+                            val shouldHealChannel = YouTubeLiveSearchService.isGenericChannelName(existing.channelName) &&
+                                !YouTubeLiveSearchService.isGenericChannelName(channel)
+                            val shouldHealTitle = YouTubeLiveSearchService.isGenericVideoTitle(existing.title, vid) &&
+                                !YouTubeLiveSearchService.isGenericVideoTitle(title, vid)
+                            if (shouldHealChannel || shouldHealTitle) {
+                                videoDao.updateVideoMetadata(
+                                    vid,
+                                    if (shouldHealTitle) title else existing.title,
+                                    if (shouldHealChannel) channel else existing.channelName
+                                )
+                            }
                         } else {
                             videoDao.insertVideo(
                                 VideoEntity(
@@ -317,17 +328,30 @@ object VpsSyncManager {
                         val item = serverFavs.optJSONObject(i)
                         val fVid = item?.optString("video_id") ?: serverFavs.optString(i, "").trim()
                         if (fVid.isNotBlank()) {
+                            val title = item?.optString("title", "")?.trim()?.ifBlank { "Favorite" } ?: "Favorite"
+                            val channel = item?.optString("channel", "")?.trim()?.ifBlank { "YouTube" } ?: "YouTube"
                             val existing = videoDao.getVideoById(fVid)
                             if (existing != null) {
                                 if (!existing.isFavorite) {
                                     videoDao.updateFavorite(fVid, true)
                                 }
+                                val shouldHealChannel = YouTubeLiveSearchService.isGenericChannelName(existing.channelName) &&
+                                    !YouTubeLiveSearchService.isGenericChannelName(channel)
+                                val shouldHealTitle = YouTubeLiveSearchService.isGenericVideoTitle(existing.title, fVid) &&
+                                    !YouTubeLiveSearchService.isGenericVideoTitle(title, fVid)
+                                if (shouldHealChannel || shouldHealTitle) {
+                                    videoDao.updateVideoMetadata(
+                                        fVid,
+                                        if (shouldHealTitle) title else existing.title,
+                                        if (shouldHealChannel) channel else existing.channelName
+                                    )
+                                }
                             } else {
                                 videoDao.insertVideo(
                                     VideoEntity(
                                         youtubeId = fVid,
-                                        title = item?.optString("title", "Favorite") ?: "Favorite",
-                                        channelName = item?.optString("channel", "YouTube") ?: "YouTube",
+                                        title = title,
+                                        channelName = channel,
                                         thumbnailUrl = "https://i.ytimg.com/vi/$fVid/hqdefault.jpg",
                                         isFavorite = true
                                     )
@@ -344,17 +368,30 @@ object VpsSyncManager {
                         val item = serverWatchLater.optJSONObject(i)
                         val wlVid = item?.optString("video_id")?.trim() ?: serverWatchLater.optString(i, "").trim()
                         if (wlVid.isNotBlank()) {
+                            val title = item?.optString("title", "")?.trim()?.ifBlank { "Video $wlVid" } ?: "Video $wlVid"
+                            val channel = item?.optString("channel", "")?.trim()?.ifBlank { "YouTube" } ?: "YouTube"
                             val existing = videoDao.getVideoById(wlVid)
                             if (existing != null) {
                                 if (!existing.isWatchLater) {
                                     videoDao.updateWatchLater(wlVid, true)
                                 }
+                                val shouldHealChannel = YouTubeLiveSearchService.isGenericChannelName(existing.channelName) &&
+                                    !YouTubeLiveSearchService.isGenericChannelName(channel)
+                                val shouldHealTitle = YouTubeLiveSearchService.isGenericVideoTitle(existing.title, wlVid) &&
+                                    !YouTubeLiveSearchService.isGenericVideoTitle(title, wlVid)
+                                if (shouldHealChannel || shouldHealTitle) {
+                                    videoDao.updateVideoMetadata(
+                                        wlVid,
+                                        if (shouldHealTitle) title else existing.title,
+                                        if (shouldHealChannel) channel else existing.channelName
+                                    )
+                                }
                             } else {
                                 videoDao.insertVideo(
                                     VideoEntity(
                                         youtubeId = wlVid,
-                                        title = item?.optString("title", "Video $wlVid") ?: "Video $wlVid",
-                                        channelName = item?.optString("channel", "YouTube") ?: "YouTube",
+                                        title = title,
+                                        channelName = channel,
                                         thumbnailUrl = item?.optString("thumbnail", "https://i.ytimg.com/vi/$wlVid/hqdefault.jpg")
                                             ?: "https://i.ytimg.com/vi/$wlVid/hqdefault.jpg",
                                         durationText = item?.optString("duration", "") ?: "",

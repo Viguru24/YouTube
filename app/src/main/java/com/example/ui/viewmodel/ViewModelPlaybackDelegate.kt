@@ -146,9 +146,38 @@ internal class ViewModelPlaybackDelegate(
             val localPathToKeep = existing?.localFilePath?.ifBlank { null } ?: video.localFilePath
             val sizeMbToKeep = if ((existing?.downloadSizeMb ?: 0f) > 0f) existing?.downloadSizeMb ?: 0f else video.downloadSizeMb
 
+            val candidateVideo = existing ?: video
+            var resolvedTitle = if (!com.example.data.remote.YouTubeLiveSearchService.isGenericVideoTitle(video.title, cleanId)) {
+                video.title
+            } else {
+                candidateVideo.title
+            }
+            var resolvedChannel = if (!com.example.data.remote.YouTubeLiveSearchService.isGenericChannelName(video.channelName)) {
+                video.channelName
+            } else {
+                candidateVideo.channelName
+            }
+            if (com.example.data.remote.YouTubeLiveSearchService.isGenericChannelName(resolvedChannel) ||
+                com.example.data.remote.YouTubeLiveSearchService.isGenericVideoTitle(resolvedTitle, cleanId)
+            ) {
+                val meta = kotlinx.coroutines.withTimeoutOrNull(2500L) {
+                    com.example.data.remote.YouTubeLiveSearchService.fetchOEmbedMetadata(cleanId)
+                }
+                if (meta != null) {
+                    if (com.example.data.remote.YouTubeLiveSearchService.isGenericVideoTitle(resolvedTitle, cleanId) && meta.first.isNotBlank()) {
+                        resolvedTitle = meta.first
+                    }
+                    if (com.example.data.remote.YouTubeLiveSearchService.isGenericChannelName(resolvedChannel) && meta.second.isNotBlank()) {
+                        resolvedChannel = meta.second
+                    }
+                }
+            }
+
             if (state._activeVideo.value?.youtubeId == cleanId) {
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
                     state._activeVideo.value = state._activeVideo.value?.copy(
+                        title = resolvedTitle,
+                        channelName = resolvedChannel,
                         lastPositionSeconds = posToKeep,
                         lastWatchedTimestamp = now,
                         isWatchLater = watchLaterToKeep,
@@ -161,6 +190,8 @@ internal class ViewModelPlaybackDelegate(
                 }
             }
             val updated = (existing ?: video).copy(
+                title = resolvedTitle,
+                channelName = resolvedChannel,
                 lastWatchedTimestamp = now,
                 lastPositionSeconds = posToKeep,
                 isWatchLater = watchLaterToKeep,
