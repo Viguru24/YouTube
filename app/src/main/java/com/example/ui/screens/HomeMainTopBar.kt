@@ -175,22 +175,25 @@ internal fun HomeMainTopBar(
                     },
                     actions = {
                         // 1. Search 🔍
-                        IconButton(onClick = {
-                            onExpandSearch()
-                            if (selectedSubscribedChannel.isNotBlank()) {
-                                onSubscribedChannelSelected("")
-                            }
-                            onSearchTextFieldValueChange(
-                                searchTextFieldValue.copy(selection = TextRange(searchTextFieldValue.text.length))
-                            )
-                        }) {
+                        IconButton(
+                            onClick = {
+                                onExpandSearch()
+                                if (selectedSubscribedChannel.isNotBlank()) {
+                                    onSubscribedChannelSelected("")
+                                }
+                                onSearchTextFieldValueChange(
+                                    searchTextFieldValue.copy(selection = TextRange(searchTextFieldValue.text.length))
+                                )
+                            },
+                            modifier = Modifier.size(40.dp)
+                        ) {
                             Icon(imageVector = Icons.Outlined.Search, contentDescription = "Search")
                         }
 
                         // 1.3 Filters & Sort (YouTube Tune button)
                         IconButton(
                             onClick = { onToggleFilterBar() },
-                            modifier = Modifier.testTag("top_filter_toggle_btn")
+                            modifier = Modifier.size(40.dp).testTag("top_filter_toggle_btn")
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.Tune,
@@ -200,14 +203,17 @@ internal fun HomeMainTopBar(
                         }
 
                         // 1.5 Voice Search 🎙️
-                        IconButton(onClick = launchVoiceSearch) {
+                        IconButton(
+                            onClick = launchVoiceSearch,
+                            modifier = Modifier.size(40.dp)
+                        ) {
                             Icon(imageVector = Icons.Filled.Mic, contentDescription = "Voice Search", tint = MaterialTheme.colorScheme.onSurface)
                         }
 
                         // 1.8 Check for Updates Button 🚀
                         IconButton(
                             onClick = onOpenOtaUpdates,
-                            modifier = Modifier.testTag("top_ota_update_btn")
+                            modifier = Modifier.size(40.dp).testTag("top_ota_update_btn")
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.RocketLaunch,

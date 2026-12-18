@@ -4,6 +4,32 @@ All notable changes, fixes, and improvements across the Android client and Windo
 
 ---
 
+## 🚀 Release v2.2.4 (Build 60) — Parallel Ranged Downloads, Endless Search, Instant Startup & OTA Cache-Busting (December 18, 2026)
+
+### ⚡ 1. High-Speed Parallel Ranged Downloader (`VideoDownloadManager.kt`)
+- **Multi-Connection HTTP `Range` Downloading:** Replaced the single sequential 32 KB stream with parallel ranged chunk downloads (**6 concurrent connections** for video, **4** for audio, 128 KB I/O buffer, automatic chunk retries, and seamless single-stream fallback when range requests aren't supported).
+- **Concurrent Video + Audio Tracks:** Downloads separate video and audio tracks in parallel instead of sequentially, cutting high-resolution download times dramatically.
+- **Fast Same-Volume Save:** Uses `renameTo()` fast path when moving the completed MP4 into storage before falling back to buffered copy.
+
+### 🔍 2. Endless Per-Query Search Pagination (`YouTubeLiveSearchService.kt`, `YouTubeSearchConstants.kt`, `YouTubeSearchParsers.kt`, `ViewModelFeedActionsDelegate.kt`, `HomeFeedGrid.kt`)
+- **Isolated Search Continuation Tokens:** Scoped continuation tokens per search query so background channel/Shorts/discovery refreshes never overwrite the active search token.
+- **Accurate Token Targeting:** Prioritizes `continuationItemRenderer` tokens at the end of YouTube's JSON tree rather than grabbing the first unrelated `continuationCommand`.
+- **Chained Pages & Append-in-Place Scroll:** Chains up to 3 continuation pages when filtering duplicates, expands query fallback slices, appends fresh results cleanly at the bottom instead of re-sorting the entire list, and re-keys the bottom scroll trigger (`LaunchedEffect(mainVideosList.size, searchQuery)`).
+
+### 📡 3. Instant Cold-Start & Full Subscriptions Coverage (`YouTubeChannelFeedService.kt`, `ViewModelFeedActionsDelegate.kt`)
+- **Instant 0 ms Room DB First-Paint:** Displays cached unwatched videos from the local Room DB immediately on startup (prioritizing subscribed channels and recency) before network calls return.
+- **In-Flight Fetch Deduplication:** Shares a single `Deferred` across concurrent requests for the same channel so startup never fetches the same creator 2–3× simultaneously.
+- **Bounded Refresh Waves & Lower GC Pressure:** Bounds cold-start/refresh waves to `10 + 10` channels at concurrency `4` (eliminating 275 MB GC thrashing), while scrolling (`batchIndex > 0`) continues paging through all remaining uncached subscriptions.
+- **Canonical `@handle` Resolution:** Falls back to live YouTube channel search (`resolveChannelHandle`) when a guessed `@handle` returns empty, unlocking previously invisible subscriptions.
+- **Deferred Shorts Fetch:** Delays `/shorts` refresh by 1.5s so it never competes with Wave 1 of the main feed.
+
+### 🎨 4. UI Fixes & Reliable OTA Updates (`HomeFeedGrid.kt`, `HomeMainTopBar.kt`, `HomeRecencyAndChannelMenus.kt`, `AppUpdateManager.kt`)
+- **Fixed Blank Feed Screen:** Restored the missing `else {` branch in `HomeFeedGrid.kt` so the `LazyVerticalGrid` renders whenever `displayList` is non-empty.
+- **Cleaner Top Bar:** Removed the duplicate **Latest / Default / Hour** pill and dropdown next to the home play button, replaced the squished Subscriptions pill with a crisp circular `36.dp` Subscriptions icon button (`requiredSize(36.dp)`), and tightened right-side action icon spacing to `40.dp`.
+- **Cloudflare OTA Cache-Busting:** Added `useCaches = false`, `Cache-Control: no-cache`, and timestamp query parameters to both `version.json` and `app-latest.apk` requests in `AppUpdateManager.kt`, eliminating stale-APK update loops.
+
+---
+
 ## 🚀 Release v2.2.2 — Native Playback Hardening, BotGuard poToken, Full-Bleed Layout & Instant Startup (November 15, 2026)
 
 ### 🎬 1. Native Stream Extraction & BotGuard `poToken` Engine

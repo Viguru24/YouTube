@@ -21,7 +21,26 @@ import java.util.regex.Pattern
 
 internal object YouTubeSearchClient {
     @Volatile internal var lastSearchContinuationToken: String? = null
+    internal val searchContinuationTokens = java.util.concurrent.ConcurrentHashMap<String, String>()
     @Volatile internal var innerTubeApiKey: String = System.getenv("VIXZ_INNERTUBE_API_KEY").orEmpty()
+
+    internal fun getSearchToken(key: String?): String? {
+        if (!key.isNullOrBlank()) return searchContinuationTokens[key]
+        return lastSearchContinuationToken
+    }
+
+    internal fun setSearchToken(key: String?, token: String?) {
+        if (!key.isNullOrBlank()) {
+            if (token.isNullOrBlank()) {
+                searchContinuationTokens.remove(key)
+            } else {
+                searchContinuationTokens[key] = token
+                lastSearchContinuationToken = token
+            }
+        } else {
+            lastSearchContinuationToken = token
+        }
+    }
 
     internal val client = OkHttpClient.Builder()
         .connectTimeout(5, TimeUnit.SECONDS)

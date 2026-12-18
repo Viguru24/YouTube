@@ -156,7 +156,38 @@ internal object YouTubeSearchParsers {
         return null
     }
 
+    private fun findListContinuationToken(obj: Any?, depth: Int = 0): String? {
+        if (obj == null || depth > 24) return null
+        if (obj is org.json.JSONObject) {
+            val item = obj.optJSONObject("continuationItemRenderer")
+            if (item != null) {
+                val tok = item.optJSONObject("continuationEndpoint")
+                    ?.optJSONObject("continuationCommand")
+                    ?.optString("token", "")
+                    .orEmpty()
+                if (tok.isNotBlank()) return tok
+            }
+            // Also check appendContinuationItemsAction inside continuation responses
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                if (k == "responseContext" || k == "trackingParams" || k == "frameworkUpdates" || k == "header" || k == "topbar") continue
+                val found = findListContinuationToken(obj.opt(k), depth + 1)
+                if (!found.isNullOrBlank()) return found
+            }
+        } else if (obj is org.json.JSONArray) {
+            // Scan from the end first because YouTube places the next-page continuationItemRenderer last
+            for (i in obj.length() - 1 downTo 0) {
+                val found = findListContinuationToken(obj.opt(i), depth + 1)
+                if (!found.isNullOrBlank()) return found
+            }
+        }
+        return null
+    }
+
     fun findContinuationToken(obj: Any?): String? {
+        // Prefer the actual list continuationItemRenderer token at the bottom of search results
+        findListContinuationToken(obj)?.let { return it }
         if (obj == null) return null
         if (obj is org.json.JSONObject) {
             val cmd = obj.optJSONObject("continuationCommand")
@@ -165,11 +196,12 @@ internal object YouTubeSearchParsers {
             val keys = obj.keys()
             while (keys.hasNext()) {
                 val k = keys.next()
+                if (k == "responseContext" || k == "trackingParams" || k == "frameworkUpdates") continue
                 val found = findContinuationToken(obj.opt(k))
                 if (!found.isNullOrBlank()) return found
             }
         } else if (obj is org.json.JSONArray) {
-            for (i in 0 until obj.length()) {
+            for (i in obj.length() - 1 downTo 0) {
                 val found = findContinuationToken(obj.opt(i))
                 if (!found.isNullOrBlank()) return found
             }
@@ -215,7 +247,7 @@ internal object YouTubeSearchParsers {
         results: MutableList<VideoEntity>,
         depth: Int = 0
     ) {
-        if (depth > 22 || results.size >= 100 || obj == null) return
+        if (depth > 22 || results.size >= 150 || obj == null) return
 
         if (obj is org.json.JSONObject) {
             // Skip secondary shelves / recommendations that inject unrelated older videos
@@ -512,14 +544,19 @@ internal object YouTubeSearchParsers {
                 }
             }
         } else if (obj is org.json.JSONArray) {
-            val len = obj.length().coerceAtMost(100)
+            val len = obj.length().coerceAtMost(200)
             for (i in 0 until len) {
                 walkJsonTree(obj.opt(i), seenIds, defaultCategory, results, depth + 1)
             }
         }
     }
 
-    fun parseVideoRenderers(html: String, defaultCategory: String): List<VideoEntity> {
+    fun parseVideoRenderers(
+        html: String,
+        defaultCategory: String,
+        captureSearchToken: Boolean = false,
+        searchTokenKey: String? = null
+    ): List<VideoEntity> {
         val results = mutableListOf<VideoEntity>()
         val seenIds = mutableSetOf<String>()
 
@@ -538,7 +575,9 @@ internal object YouTubeSearchParsers {
                     val jsonStr = extractBalancedJsonObject(html, braceIdx, 4_500_000)
                     if (!jsonStr.isNullOrBlank()) {
                         val jsonObj = org.json.JSONObject(jsonStr)
-                        YouTubeSearchClient.lastSearchContinuationToken = findContinuationToken(jsonObj)
+                        if (captureSearchToken) {
+                            YouTubeSearchClient.setSearchToken(searchTokenKey, findContinuationToken(jsonObj))
+                        }
                         walkJsonTree(jsonObj, seenIds, defaultCategory, results, depth = 0)
                         if (results.isNotEmpty()) {
                             return results

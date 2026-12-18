@@ -72,11 +72,13 @@ class AppUpdateManager(
      */
     suspend fun checkForUpdates(): UpdateInfo? = withContext(Dispatchers.IO) {
         try {
-            val url = URL("$baseUrl/$appSlug/version.json?token=$groupToken")
+            val url = URL("$baseUrl/$appSlug/version.json?token=$groupToken&t=${System.currentTimeMillis()}")
             val connection = url.openConnection() as HttpURLConnection
             connection.requestMethod = "GET"
+            connection.useCaches = false
             connection.connectTimeout = 6000
             connection.readTimeout = 6000
+            connection.setRequestProperty("Cache-Control", "no-cache")
             connection.setRequestProperty("x-group-token", groupToken)
             connection.setRequestProperty("x-app-id", appSlug)
 
@@ -113,16 +115,19 @@ class AppUpdateManager(
             val destinationFile = File(updateFolder, "$appSlug-update.apk")
             if (destinationFile.exists()) destinationFile.delete()
 
+            val cacheBuster = "t=${System.currentTimeMillis()}"
             val downloadUrl = if (apkUrl.contains("?")) {
-                "$apkUrl&token=$groupToken"
+                "$apkUrl&token=$groupToken&$cacheBuster"
             } else {
-                "$apkUrl?token=$groupToken"
+                "$apkUrl?token=$groupToken&$cacheBuster"
             }
 
             val url = URL(downloadUrl)
             val connection = url.openConnection() as HttpURLConnection
+            connection.useCaches = false
             connection.connectTimeout = 15000
             connection.readTimeout = 60000
+            connection.setRequestProperty("Cache-Control", "no-cache")
             connection.setRequestProperty("x-group-token", groupToken)
             connection.setRequestProperty("x-app-id", appSlug)
 

@@ -96,8 +96,26 @@ internal class ViewModelFeedActionsDelegate(
 
                 com.example.data.remote.YouTubeLiveSearchService.clearCache()
 
-                // 1 & 2. Fetch latest uploads from subscribed channels + discovery in parallel with progressive first-wave UI update
+                // 0. Instant 0ms first-paint from local Room DB (prioritizing subscribed channels & recency)
                 val watched = state.watchedVideoIds.value
+                val allCached = try { state.repository.getAllVideosDirect() } catch (e: Exception) { emptyList() }
+                if (state._categoryVideos.value.isEmpty() && allCached.isNotEmpty()) {
+                    val subSet = state._subscribedCreators.value.mapTo(mutableSetOf()) { it.lowercase().trim() }
+                    val instantList = allCached
+                        .filter { !YouTubeUtils.isForeignLanguageContent(it.title, it.channelName) }
+                        .filter { it.youtubeId !in state._dislikedVideoIds.value && it.youtubeId !in watched && it.lastWatchedTimestamp == 0L && it.lastPositionSeconds == 0 }
+                        .distinctBy { it.youtubeId }
+                        .sortedWith(
+                            compareByDescending<VideoEntity> { subSet.contains(it.channelName.lowercase().trim()) }
+                                .thenBy { YouTubeUtils.parsePublishedTimeToSeconds(it.publishedTimeText) }
+                        )
+                        .take(60)
+                    if (instantList.isNotEmpty()) {
+                        state._categoryVideos.value = instantList
+                    }
+                }
+
+                // 1 & 2. Fetch latest uploads from subscribed channels + discovery in parallel with progressive first-wave UI update
                 val (profileFeed, discoveryFeed) = kotlinx.coroutines.coroutineScope {
                     val profileDeferred = async {
                         try {
@@ -132,7 +150,6 @@ internal class ViewModelFeedActionsDelegate(
                     .filter { it.youtubeId !in state._dislikedVideoIds.value && it.youtubeId !in watched }
                     .distinctBy { it.youtubeId }
 
-                val allCached = try { state.repository.getAllVideosDirect() } catch (e: Exception) { emptyList() }
                 val favList = allCached.filter { it.isFavorite }
                 val histList = allCached.filter { it.lastWatchedTimestamp > 0L }
 
@@ -305,18 +322,23 @@ internal class ViewModelFeedActionsDelegate(
         state.scope.launch {
             try {
                 state.currentSearchBatchIndex++
+                val existingIds = state._liveSearchResults.value.mapTo(mutableSetOf()) { it.youtubeId }
                 val newBatch = com.example.data.remote.YouTubeLiveSearchService.searchRealYouTubeVideosBatch(
                     query = currentQuery,
                     batchIndex = state.currentSearchBatchIndex,
                     sortOption = state.searchSortOption.value,
                     timeFilter = state.selectedTimeFilter.value,
                     durationFilter = state.selectedDurationFilter.value,
-                    typeFilter = state.selectedTypeFilter.value
+                    typeFilter = state.selectedTypeFilter.value,
+                    existingIds = existingIds
                 )
                 if (newBatch.isNotEmpty()) {
-                    val updated = (state._liveSearchResults.value + newBatch).distinctBy { it.youtubeId }
-                    state._liveSearchResults.value = sortVideos(updated, state.searchSortOption.value)
-                    newBatch.forEach { v -> state.repository.saveVideo(v) }
+                    // Append freshly loaded videos cleanly at the bottom so infinite scroll advances visibly
+                    val fresh = newBatch.filter { it.youtubeId !in existingIds }.distinctBy { it.youtubeId }
+                    if (fresh.isNotEmpty()) {
+                        state._liveSearchResults.value = (state._liveSearchResults.value + fresh).distinctBy { it.youtubeId }
+                        fresh.forEach { v -> state.repository.saveVideo(v) }
+                    }
                 }
             } finally {
                 state.isLoadingMore = false
@@ -349,7 +371,11 @@ internal class ViewModelFeedActionsDelegate(
                 }
             }
         }
-        refreshShortsFeed()
+        // Defer Shorts fetch so /shorts never competes with Wave 1 of the main feed
+        state.scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            kotlinx.coroutines.delay(1500L)
+            refreshShortsFeed()
+        }
     }
 
     fun refreshShortsFeed() {

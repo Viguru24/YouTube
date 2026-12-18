@@ -88,239 +88,29 @@ internal fun RowScope.HomeRecencyAndChannelMenus(
     onOpenManageTopicsAndCreators: (Int) -> Unit,
     dismissKeyboard: () -> Unit
 ) {
-                            // Persistent Recency / Category Selector Button (Always on Top-Left, Defaults to Latest)
-                            var showRecencyMenu by remember { mutableStateOf(false) }
-                            val isFavActive = selectedCategory.contains("Favorite", ignoreCase = true) || selectedCategory.contains("Star", ignoreCase = true)
-                            val isWlActive = selectedCategory.contains("Watch Later", ignoreCase = true)
-                            val isHourActive = !isFavActive && !isWlActive && (selectedTimeFilter.equals("Last Hour", ignoreCase = true) || selectedCategory.contains("hour", ignoreCase = true))
-                            val is24hActive = !isFavActive && !isWlActive && !isHourActive && (selectedTimeFilter.equals("Today", ignoreCase = true) || selectedCategory.contains("24h", ignoreCase = true) || selectedCategory.contains("Last 24", ignoreCase = true))
-                            val isWeekActive = !isFavActive && !isWlActive && (selectedTimeFilter.equals("This Week", ignoreCase = true) || selectedCategory.contains("week", ignoreCase = true))
-                            val isMonthActive = !isFavActive && !isWlActive && (selectedTimeFilter.equals("This Month", ignoreCase = true) || selectedCategory.contains("month", ignoreCase = true))
-                            val isYearActive = !isFavActive && !isWlActive && selectedTimeFilter.equals("This Year", ignoreCase = true)
-                            val isLatestActive = !isFavActive && !isWlActive && !is24hActive && !isHourActive && !isWeekActive && !isMonthActive && !isYearActive && (selectedCategory.contains("Latest", ignoreCase = true) || selectedCategory == "All")
-
-                            val recencyLabel = when {
-                                isFavActive -> "⭐ Star"
-                                isWlActive -> "⏰ Later"
-                                isHourActive -> "1h"
-                                is24hActive -> "24h"
-                                isWeekActive -> "Week"
-                                isMonthActive -> "Month"
-                                isYearActive -> "Year"
-                                selectedCategory.equals("All", ignoreCase = true) -> "All"
-                                !isLatestActive && selectedCategory.isNotBlank() -> selectedCategory
-                                else -> "Latest"
-                            }
-
-                            val selectTimeRangeFromMenu: (String) -> Unit = { timeOption ->
-                                showRecencyMenu = false
-                                dismissKeyboard()
-                                onTimeFilterSelected(timeOption)
-                                if (!selectedCategory.contains("Latest", ignoreCase = true) && !selectedCategory.equals("All", ignoreCase = true)) {
-                                    onCategorySelected("⚡ Latest")
-                                }
-                                if (selectedSubscribedChannel.isNotBlank()) {
-                                    onSubscribedChannelSelected("")
-                                }
-                            }
-
+                            // Subscribed Channels Pull-Down Menu Button (clean circular icon matching the header bar)
                             Box {
-                                Surface(
-                                    shape = RoundedCornerShape(20.dp),
-                                    color = MaterialTheme.colorScheme.surfaceVariant,
-                                    border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF333333)),
-                                    modifier = Modifier
-                                        .height(34.dp)
-                                        .clip(RoundedCornerShape(20.dp))
-                                        .clickable { showRecencyMenu = true }
+                                IconButton(
+                                    onClick = { onShowSubscribedChannelsMenuChange(true) },
+                                    modifier = Modifier.size(38.dp)
                                 ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.padding(horizontal = 8.dp)
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = if (selectedSubscribedChannel.isNotBlank()) YouTubeRed.copy(alpha = 0.22f) else MaterialTheme.colorScheme.surfaceVariant,
+                                        border = androidx.compose.foundation.BorderStroke(
+                                            1.dp,
+                                            if (selectedSubscribedChannel.isNotBlank()) YouTubeRed else Color(0xFF333333)
+                                        ),
+                                        modifier = Modifier.requiredSize(36.dp)
                                     ) {
-                                        Icon(
-                                            imageVector = if (is24hActive || isHourActive || isWeekActive || isMonthActive || isYearActive) Icons.Filled.AccessTime else Icons.Filled.FlashOn,
-                                            contentDescription = "Time Filter",
-                                            tint = MaterialTheme.colorScheme.onSurface,
-                                            modifier = Modifier.size(15.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(3.dp))
-                                        Text(
-                                            text = recencyLabel,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Spacer(modifier = Modifier.width(2.dp))
-                                        Icon(
-                                            imageVector = Icons.Filled.ArrowDropDown,
-                                            contentDescription = "Select Time",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    }
-                                }
-
-                                DropdownMenu(
-                                    expanded = showRecencyMenu,
-                                    onDismissRequest = { showRecencyMenu = false },
-                                    modifier = Modifier.heightIn(max = 420.dp).widthIn(min = 200.dp)
-                                ) {
-                                    DropdownMenuItem(
-                                        text = { Text("⚡ Latest (Default)", fontWeight = if (isLatestActive && selectedCategory != "All") FontWeight.Bold else FontWeight.Normal, color = if (isLatestActive && selectedCategory != "All") YouTubeRed else MaterialTheme.colorScheme.onSurface) },
-                                        onClick = {
-                                            showRecencyMenu = false
-                                            dismissKeyboard()
-                                            onTimeFilterSelected("Any Time")
-                                            onCategorySelected("⚡ Latest")
-                                            if (selectedSubscribedChannel.isNotBlank()) {
-                                                onSubscribedChannelSelected("")
-                                            }
-                                        }
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("⏳ Last Hour", fontWeight = if (isHourActive) FontWeight.Bold else FontWeight.Normal, color = if (isHourActive) YouTubeRed else MaterialTheme.colorScheme.onSurface) },
-                                        onClick = { selectTimeRangeFromMenu("Last Hour") }
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("⏰ Today (Last 24h)", fontWeight = if (is24hActive) FontWeight.Bold else FontWeight.Normal, color = if (is24hActive) YouTubeRed else MaterialTheme.colorScheme.onSurface) },
-                                        onClick = { selectTimeRangeFromMenu("Today") }
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("📅 This Week", fontWeight = if (isWeekActive) FontWeight.Bold else FontWeight.Normal, color = if (isWeekActive) YouTubeRed else MaterialTheme.colorScheme.onSurface) },
-                                        onClick = { selectTimeRangeFromMenu("This Week") }
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("🗓️ This Month", fontWeight = if (isMonthActive) FontWeight.Bold else FontWeight.Normal, color = if (isMonthActive) YouTubeRed else MaterialTheme.colorScheme.onSurface) },
-                                        onClick = { selectTimeRangeFromMenu("This Month") }
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("📆 This Year", fontWeight = if (isYearActive) FontWeight.Bold else FontWeight.Normal, color = if (isYearActive) YouTubeRed else MaterialTheme.colorScheme.onSurface) },
-                                        onClick = { selectTimeRangeFromMenu("This Year") }
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("⭐ All Feed Videos", fontWeight = if (selectedCategory == "All" && selectedTimeFilter == "Any Time") FontWeight.Bold else FontWeight.Normal, color = if (selectedCategory == "All" && selectedTimeFilter == "Any Time") YouTubeRed else MaterialTheme.colorScheme.onSurface) },
-                                        onClick = {
-                                            showRecencyMenu = false
-                                            dismissKeyboard()
-                                            onTimeFilterSelected("Any Time")
-                                            onCategorySelected("All")
-                                            if (selectedSubscribedChannel.isNotBlank()) {
-                                                onSubscribedChannelSelected("")
-                                            }
-                                        }
-                                    )
-                                    HorizontalDivider()
-                                    DropdownMenuItem(
-                                        text = { Text("⭐ Starred / Favorites", fontWeight = if (isFavActive) FontWeight.Bold else FontWeight.Normal, color = if (isFavActive) YouTubeRed else MaterialTheme.colorScheme.onSurface) },
-                                        onClick = {
-                                            showRecencyMenu = false
-                                            dismissKeyboard()
-                                            onCategorySelected("⭐ Favorites")
-                                            if (selectedSubscribedChannel.isNotBlank()) {
-                                                onSubscribedChannelSelected("")
-                                            }
-                                        }
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("⏰ Watch Later", fontWeight = if (isWlActive) FontWeight.Bold else FontWeight.Normal, color = if (isWlActive) YouTubeRed else MaterialTheme.colorScheme.onSurface) },
-                                        onClick = {
-                                            showRecencyMenu = false
-                                            dismissKeyboard()
-                                            onCategorySelected("⏰ Watch Later")
-                                            if (selectedSubscribedChannel.isNotBlank()) {
-                                                onSubscribedChannelSelected("")
-                                            }
-                                        }
-                                    )
-
-                                    val topicCategories = categories.map { it.name }.filter { name ->
-                                        !name.equals("All", ignoreCase = true) &&
-                                        !name.contains("Latest", ignoreCase = true) &&
-                                        !name.contains("24h", ignoreCase = true) &&
-                                        !name.contains("Last 24", ignoreCase = true)
-                                    }
-
-                                    if (topicCategories.isNotEmpty()) {
-                                        HorizontalDivider()
-                                        topicCategories.forEach { topic ->
-                                            val isCurrent = selectedCategory.equals(topic, ignoreCase = true)
-                                            DropdownMenuItem(
-                                                text = {
-                                                    Text(
-                                                        text = "🏷️ $topic",
-                                                        fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
-                                                        color = if (isCurrent) YouTubeRed else MaterialTheme.colorScheme.onSurface,
-                                                        fontSize = 13.sp
-                                                    )
-                                                },
-                                                onClick = {
-                                                    showRecencyMenu = false
-                                                    dismissKeyboard()
-                                                    onCategorySelected(topic)
-                                                    if (selectedSubscribedChannel.isNotBlank()) {
-                                                        onSubscribedChannelSelected("")
-                                                    }
-                                                }
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Subscriptions,
+                                                contentDescription = if (selectedSubscribedChannel.isNotBlank()) selectedSubscribedChannel else strings.subscribed,
+                                                tint = if (selectedSubscribedChannel.isNotBlank()) YouTubeRed else MaterialTheme.colorScheme.onSurface,
+                                                modifier = Modifier.size(18.dp)
                                             )
                                         }
-                                    }
-
-                                    HorizontalDivider()
-                                    DropdownMenuItem(
-                                        text = { Text("⚙️ ${strings.manageTopicsCreators}", fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary, fontSize = 13.sp) },
-                                        onClick = {
-                                            showRecencyMenu = false
-                                            onOpenManageTopicsAndCreators(1)
-                                        }
-                                    )
-                                }
-                            }
-
-                            Spacer(modifier = Modifier.width(6.dp))
-
-                            // Subscribed Channels Pull-Down Menu Button (Right next to the Recency Button)
-                            Box {
-                                Surface(
-                                    shape = RoundedCornerShape(20.dp),
-                                    color = if (selectedSubscribedChannel.isNotBlank()) YouTubeRed.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surfaceVariant,
-                                    border = androidx.compose.foundation.BorderStroke(
-                                        1.dp,
-                                        if (selectedSubscribedChannel.isNotBlank()) YouTubeRed else Color(0xFF333333)
-                                    ),
-                                    modifier = Modifier
-                                        .height(34.dp)
-                                        .clip(RoundedCornerShape(20.dp))
-                                        .clickable { onShowSubscribedChannelsMenuChange(true) }
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.padding(horizontal = 8.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.Subscriptions,
-                                            contentDescription = "Subscriptions",
-                                            tint = if (selectedSubscribedChannel.isNotBlank()) YouTubeRed else MaterialTheme.colorScheme.onSurface,
-                                            modifier = Modifier.size(15.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text(
-                                            text = if (selectedSubscribedChannel.isNotBlank()) selectedSubscribedChannel else strings.subscribed,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = if (selectedSubscribedChannel.isNotBlank()) YouTubeRed else MaterialTheme.colorScheme.onSurface,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Spacer(modifier = Modifier.width(3.dp))
-                                        Icon(
-                                            imageVector = Icons.Filled.ArrowDropDown,
-                                            contentDescription = "Open Subscriptions",
-                                            tint = if (selectedSubscribedChannel.isNotBlank()) YouTubeRed else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(16.dp)
-                                        )
                                     }
                                 }
 

@@ -179,6 +179,7 @@ internal fun ColumnScope.HomeFeedGrid(
                         }
                     }
                 }
+                } else {
                 // Automatically prefetch more videos if unwatched count is low
                 LaunchedEffect(displayList.size) {
                     if (displayList.size < 6 && searchQuery.isBlank()) {
@@ -382,7 +383,7 @@ internal fun ColumnScope.HomeFeedGrid(
                     // Bottom loading indicator & infinite scroll anchor
                     if (mainVideosList.isNotEmpty()) {
                         item(span = { GridItemSpan(1) }) {
-                            LaunchedEffect(Unit) {
+                            LaunchedEffect(mainVideosList.size, searchQuery) {
                                 onLoadMore()
                             }
                             Box(

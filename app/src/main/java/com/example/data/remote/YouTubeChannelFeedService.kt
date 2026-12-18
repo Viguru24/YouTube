@@ -20,6 +20,8 @@ import java.util.regex.Pattern
 
 
 internal object YouTubeChannelFeedService {
+    private val inFlightChannelFetches = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.Deferred<List<VideoEntity>>>()
+
     suspend fun resolveChannelHandle(channelName: String): String? = withContext(Dispatchers.IO) {
         val trimmed = channelName.trim()
         if (trimmed.isEmpty()) return@withContext null
@@ -204,13 +206,15 @@ internal object YouTubeChannelFeedService {
             return@withContext emptyList()
         }
 
-        val cacheKey = "feed:profile:${channels.hashCode()}"
-        if (!forceRefresh) {
+        // Cache only full or matching-batch results so pagination never returns the same partial slice
+        val cacheKey = "feed:profile:${channels.hashCode()}:b$batchIndex"
+        if (!forceRefresh && batchIndex == 0) {
             YouTubeSearchClient.getCached(cacheKey)?.let { return@withContext it }
         }
 
         val results = java.util.Collections.synchronizedList(mutableListOf<VideoEntity>())
-        val channelSemaphore = Semaphore(12) // High-concurrency pool for fast first-frame startup
+        // Keep concurrency modest (4) so parsing multiple 2–4 MB YouTube HTML pages never triggers GC thrashing
+        val channelSemaphore = Semaphore(4)
 
         // Fast-path: Check per-channel cache first without network call
         val uncachedChannels = mutableListOf<String>()
@@ -236,13 +240,21 @@ internal object YouTubeChannelFeedService {
             return@withContext cachedConsolidated
         }
 
-        // Fast startup cap: fetch first 12 channels immediately (~1s), and up to 16 more in Wave 2
-        // instead of hammering 100+ channels on every cold start.
-        val firstWave = uncachedChannels.take(12)
-        val remainingWave = if (uncachedChannels.size > 12 && (forceRefresh || batchIndex > 0)) {
-            uncachedChannels.drop(12).take(16)
+        // Bounded waves keep startup & pull-to-refresh fast (~1–3s) with zero GC stalls,
+        // while scrolling (batchIndex > 0) continues paging through all remaining uncached subscriptions.
+        val firstWave: List<String>
+        val remainingWave: List<String>
+        if (batchIndex <= 0) {
+            firstWave = uncachedChannels.take(10)
+            remainingWave = if (uncachedChannels.size > 10) {
+                uncachedChannels.drop(10).take(10)
+            } else {
+                emptyList()
+            }
         } else {
-            emptyList()
+            val waveSize = batchSize.coerceIn(10, 16)
+            firstWave = uncachedChannels.take(waveSize)
+            remainingWave = emptyList()
         }
 
         suspend fun fetchWave(wave: List<String>) {
@@ -335,6 +347,28 @@ internal object YouTubeChannelFeedService {
             YouTubeSearchClient.getCached(cacheKey)?.let { return@withContext it }
         }
 
+        // Deduplicate concurrent requests for the exact same channel so startup never fetches it 3x
+        inFlightChannelFetches[cacheKey]?.takeIf { it.isActive }?.let { existing ->
+            return@withContext existing.await()
+        }
+
+        val deferred = kotlinx.coroutines.CoroutineScope(Dispatchers.IO).async {
+            fetchChannelLatestVideosInternal(trimmed, cacheKey)
+        }
+        val winner = inFlightChannelFetches.putIfAbsent(cacheKey, deferred) ?: deferred
+        if (winner !== deferred) {
+            deferred.cancel()
+            return@withContext winner.await()
+        }
+        return@withContext try {
+            winner.await()
+        } finally {
+            inFlightChannelFetches.remove(cacheKey, winner)
+        }
+    }
+
+    private suspend fun fetchChannelLatestVideosInternal(trimmed: String, cacheKey: String): List<VideoEntity> = withContext(Dispatchers.IO) {
+
         val accumulated = mutableListOf<VideoEntity>()
 
         // 1. Direct YouTube Channel /videos HTML fetch (Limit to 1-2 verified handles)
@@ -385,6 +419,40 @@ internal object YouTubeChannelFeedService {
                 YouTubeSearchClient.logD("YouTubeLiveSearchService", "Direct channel fetch error for '$handle': ${e.message}")
             }
             if (accumulated.size >= 8) break
+        }
+
+        // 1b. If direct guessed handle returned nothing and wasn't verified, resolve the real canonical @handle
+        if (accumulated.isEmpty() && knownHandles.isEmpty()) {
+            val resolvedHandle = resolveChannelHandle(trimmed)
+            if (!resolvedHandle.isNullOrBlank() && targetHandles.none { it.equals(resolvedHandle, ignoreCase = true) }) {
+                try {
+                    val channelUrl = "https://www.youtube.com/@$resolvedHandle/videos?hl=en&gl=US"
+                    val request = Request.Builder()
+                        .url(channelUrl)
+                        .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36")
+                        .header("Accept-Language", "en-US,en;q=0.9")
+                        .header("Cookie", "PREF=hl=en&gl=US; SOCS=CAI")
+                        .build()
+                    YouTubeSearchClient.client.newCall(request).execute().use { response ->
+                        if (response.isSuccessful) {
+                            val html = response.body?.string() ?: ""
+                            val subMatch = Regex("""(\d+[\d\.]*[KMB]?\s+subscribers?)""", RegexOption.IGNORE_CASE).find(html)
+                            if (subMatch != null) {
+                                putChannelSubscribers(trimmed, subMatch.groupValues[1])
+                            }
+                            val parsed = YouTubeSearchParsers.parseVideoRenderers(html, trimmed)
+                                .map { it.copy(channelName = if (YouTubeSearchParsers.isGenericChannelName(it.channelName)) trimmed else it.channelName) }
+                                .filter { !YouTubeUtils.isForeignLanguageContent(it.title, it.channelName) }
+                            if (parsed.isNotEmpty()) {
+                                accumulated.addAll(parsed)
+                                YouTubeSearchClient.logD("YouTubeLiveSearchService", "[Resolved Handle] Found ${parsed.size} real uploads for '@$resolvedHandle'")
+                            }
+                        }
+                    }
+                } catch (e: Exception) {
+                    YouTubeSearchClient.logD("YouTubeLiveSearchService", "Resolved handle fetch error for '$resolvedHandle': ${e.message}")
+                }
+            }
         }
 
         // 2. Fast fallback: Direct upload-date sorted search query (400ms)

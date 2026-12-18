@@ -103,7 +103,12 @@ object YouTubeLiveSearchService {
         }
     }
 
-    suspend fun fetchSearchContinuationBatch(token: String, seenIds: MutableSet<String>, maxResults: Int = 35): List<VideoEntity> = withContext(Dispatchers.IO) {
+    suspend fun fetchSearchContinuationBatch(
+        token: String,
+        seenIds: MutableSet<String>,
+        maxResults: Int = 35,
+        searchTokenKey: String? = null
+    ): List<VideoEntity> = withContext(Dispatchers.IO) {
         val results = mutableListOf<VideoEntity>()
         try {
             val url = "https://www.youtube.com/youtubei/v1/search?key=${YouTubeSearchClient.innerTubeApiKey}&prettyPrint=false"
@@ -131,8 +136,13 @@ object YouTubeLiveSearchService {
                 if (response.isSuccessful) {
                     val jsonStr = response.body?.string() ?: ""
                     val jsonObj = org.json.JSONObject(jsonStr)
-                    YouTubeSearchClient.lastSearchContinuationToken = YouTubeSearchParsers.findContinuationToken(jsonObj)
+                    val nextToken = YouTubeSearchParsers.findContinuationToken(jsonObj)
+                    // Clear token if YouTube returned no next token or looped back to the same token
+                    val safeNext = if (!nextToken.isNullOrBlank() && nextToken != token) nextToken else null
+                    YouTubeSearchClient.setSearchToken(searchTokenKey, safeNext)
                     YouTubeSearchParsers.walkJsonTree(jsonObj, seenIds, "YouTube", results, depth = 0)
+                } else {
+                    YouTubeSearchClient.setSearchToken(searchTokenKey, null)
                 }
             }
         } catch (e: Exception) {
@@ -270,7 +280,7 @@ object YouTubeLiveSearchService {
             // Ultra-fast targeted query: single upload-date sorted search provides the freshest videos without flooding the network
             jobs.add(async {
                 try {
-                    val dateSorted = searchWebHtmlInternal(trimmed, sortByUploadDate = true)
+                    val dateSorted = searchWebHtmlInternal(trimmed, sortByUploadDate = true, searchTokenKey = cacheKey)
                         .filter { !YouTubeUtils.isForeignLanguageContent(it.title, it.channelName) }
                     results.addAll(dateSorted)
                 } catch (e: Exception) {
@@ -280,7 +290,7 @@ object YouTubeLiveSearchService {
         } else if (effectiveSort == "Most Viewed") {
             jobs.add(async {
                 try {
-                    val pop = searchWebHtmlInternal(trimmed, customSortParam = "&sp=CAMSAhAB")
+                    val pop = searchWebHtmlInternal(trimmed, customSortParam = "&sp=CAMSAhAB", searchTokenKey = cacheKey)
                         .filter { !YouTubeUtils.isForeignLanguageContent(it.title, it.channelName) }
                     results.addAll(pop)
                 } catch (e: Exception) {
@@ -290,7 +300,7 @@ object YouTubeLiveSearchService {
         } else if (effectiveSort == "Top Rated") {
             jobs.add(async {
                 try {
-                    val rated = searchWebHtmlInternal(trimmed, customSortParam = "&sp=CAE%253D")
+                    val rated = searchWebHtmlInternal(trimmed, customSortParam = "&sp=CAE%253D", searchTokenKey = cacheKey)
                         .filter { !YouTubeUtils.isForeignLanguageContent(it.title, it.channelName) }
                     results.addAll(rated)
                 } catch (e: Exception) {
@@ -300,7 +310,7 @@ object YouTubeLiveSearchService {
         } else {
             jobs.add(async {
                 try {
-                    val std = searchWebHtmlInternal(trimmed, sortByUploadDate = false)
+                    val std = searchWebHtmlInternal(trimmed, sortByUploadDate = false, searchTokenKey = cacheKey)
                         .filter { !YouTubeUtils.isForeignLanguageContent(it.title, it.channelName) }
                     results.addAll(std)
                 } catch (e: Exception) {
@@ -359,12 +369,12 @@ object YouTubeLiveSearchService {
             } catch (e: Exception) { }
         }
 
-        // If continuation token was saved and we need more videos, fetch continuation batch to fill up to 60+ items
-        val token = YouTubeSearchClient.lastSearchContinuationToken
+        // If continuation token was saved for this query and we need more videos, fetch continuation batch to fill up to 60+ items
+        val token = YouTubeSearchClient.getSearchToken(cacheKey)
         if (results.size < 40 && !token.isNullOrBlank()) {
             try {
                 val seenSet = results.map { it.youtubeId }.toMutableSet()
-                val contBatch = fetchSearchContinuationBatch(token, seenSet, maxResults = 35)
+                val contBatch = fetchSearchContinuationBatch(token, seenSet, maxResults = 35, searchTokenKey = cacheKey)
                 results.addAll(contBatch)
             } catch (e: Exception) { }
         }
@@ -465,45 +475,77 @@ object YouTubeLiveSearchService {
         sortOption: String = "Latest",
         timeFilter: String = "Any Time",
         durationFilter: String = "Any Duration",
-        typeFilter: String = "All"
+        typeFilter: String = "All",
+        existingIds: Set<String> = emptySet()
     ): List<VideoEntity> {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return emptyList()
 
-        val token = YouTubeSearchClient.lastSearchContinuationToken
-        if (!token.isNullOrBlank()) {
-            val seenIds = mutableSetOf<String>()
-            val continuationBatch = fetchSearchContinuationBatch(token, seenIds, maxResults = 35)
+        val normalized = normalizeSortOption(sortOption)
+        val cacheKey = "search:$trimmed:$normalized:$timeFilter:$durationFilter:$typeFilter"
+        val seenIds = existingIds.toMutableSet()
+
+        // Try up to 3 consecutive continuation pages for this exact query until we find fresh results
+        var attempts = 0
+        while (attempts < 3) {
+            val token = YouTubeSearchClient.getSearchToken(cacheKey)
+            if (token.isNullOrBlank()) break
+            attempts++
+            val continuationBatch = fetchSearchContinuationBatch(
+                token = token,
+                seenIds = seenIds,
+                maxResults = 35,
+                searchTokenKey = cacheKey
+            ).filter { !YouTubeUtils.isForeignLanguageContent(it.title, it.channelName) && it.youtubeId !in existingIds }
             if (continuationBatch.isNotEmpty()) {
-                return continuationBatch.filter { !YouTubeUtils.isForeignLanguageContent(it.title, it.channelName) }
+                return continuationBatch
             }
         }
 
-        val targetQuery = if (batchIndex <= 0) {
-            trimmed
-        } else {
-            val variations = listOf(
-                "$trimmed 2026",
-                "latest $trimmed",
-                "$trimmed today",
-                "$trimmed official",
-                "$trimmed channel"
-            )
-            variations[(batchIndex - 1) % variations.size]
-        }
-        val normalized = normalizeSortOption(sortOption)
-        return searchRealYouTubeVideos(
-            query = targetQuery,
-            sortByUploadDate = (normalized == "Latest"),
-            sortOption = normalized,
-            timeFilter = timeFilter,
-            durationFilter = durationFilter,
-            typeFilter = typeFilter
+        // Fallback: broader query variations (freshly fetched, cycling through deep catalog slices)
+        val variations = listOf(
+            "$trimmed 2026",
+            "$trimmed 2025",
+            "$trimmed 2024",
+            "$trimmed full",
+            "$trimmed interview",
+            "$trimmed live",
+            "$trimmed seminar",
+            "$trimmed workshop",
+            "$trimmed podcast",
+            "$trimmed talk",
+            "latest $trimmed",
+            "best $trimmed",
+            "$trimmed archive",
+            "$trimmed official",
+            "$trimmed channel"
         )
+        val startIdx = if (batchIndex <= 0) 0 else (batchIndex - 1)
+        for (step in 0 until 2) {
+            val targetQuery = variations[(startIdx + step) % variations.size]
+            val fetched = searchRealYouTubeVideos(
+                query = targetQuery,
+                sortByUploadDate = (normalized == "Latest"),
+                forceRefresh = false,
+                sortOption = normalized,
+                timeFilter = timeFilter,
+                durationFilter = durationFilter,
+                typeFilter = typeFilter
+            ).filter { it.youtubeId !in existingIds }
+            if (fetched.isNotEmpty()) {
+                return fetched
+            }
+        }
+        return emptyList()
     }
 
 
-    internal fun searchWebHtmlInternal(query: String, sortByUploadDate: Boolean = false, customSortParam: String? = null): List<VideoEntity> {
+    internal fun searchWebHtmlInternal(
+        query: String,
+        sortByUploadDate: Boolean = false,
+        customSortParam: String? = null,
+        searchTokenKey: String? = null
+    ): List<VideoEntity> {
         try {
             val encodedQuery = URLEncoder.encode(query, "UTF-8")
             val sortParam = customSortParam ?: if (sortByUploadDate) "&sp=CAISAhAB" else ""
@@ -519,7 +561,7 @@ object YouTubeLiveSearchService {
             YouTubeSearchClient.client.newCall(request).execute().use { response ->
                 if (response.isSuccessful) {
                     val html = response.body?.string() ?: ""
-                    val parsed = YouTubeSearchParsers.parseVideoRenderers(html, "YouTube")
+                    val parsed = YouTubeSearchParsers.parseVideoRenderers(html, "YouTube", captureSearchToken = true, searchTokenKey = searchTokenKey)
                     if (parsed.isNotEmpty()) return parsed
                 }
             }

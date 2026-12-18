@@ -8,23 +8,44 @@ import androidx.documentfile.provider.DocumentFile
 import com.example.data.model.VideoEntity
 import com.example.util.MediaMuxerHelper
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
+import java.io.RandomAccessFile
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 object VideoDownloadManager {
     private const val TAG = "VideoDownloadManager"
+    private const val IO_BUFFER_SIZE = 128 * 1024 // 128 KB tuned buffer
+    private const val MIN_PARALLEL_SIZE_BYTES = 2L * 1024L * 1024L // 2 MB
+    private const val VIDEO_PARALLEL_CONNECTIONS = 6
+    private const val AUDIO_PARALLEL_CONNECTIONS = 4
+    private const val MAX_CHUNK_BYTES = 8L * 1024L * 1024L // 8 MB per chunk
+    private const val MIN_CHUNK_BYTES = 1L * 1024L * 1024L // 1 MB per chunk
+    private const val MAX_CHUNK_RETRIES = 3
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
+        .connectionPool(ConnectionPool(12, 5, TimeUnit.MINUTES))
+        .dispatcher(Dispatcher().apply {
+            maxRequests = 32
+            maxRequestsPerHost = 12
+        })
         .followRedirects(true)
         .followSslRedirects(true)
         .build()
@@ -378,36 +399,63 @@ object VideoDownloadManager {
 
             // Strategy A: Dedicated Combined (Muxed Video + Audio) Stream exists for 720p/360p
             if (!combinedUrl.isNullOrBlank() && (targetResLower == "720p" || targetResLower == "360p" || videoOnlyUrl == combinedUrl)) {
-                Log.d(TAG, "Downloading combined muxed stream directly for $vidId")
-                downloadToFile(
+                Log.d(TAG, "Downloading combined muxed stream with parallel chunks for $vidId")
+                downloadToFileParallel(
                     url = combinedUrl,
                     destFile = completedTempFile,
                     startProgress = 1,
                     endProgress = 98,
+                    maxConnections = VIDEO_PARALLEL_CONNECTIONS,
                     onProgress = { p -> updateProgress(vidId, p) }
                 )
             }
-            // Strategy B: Separate Video and Audio tracks (Download both + Native Mux to MP4)
+            // Strategy B: Separate Video and Audio tracks (Download BOTH in parallel + Native Mux to MP4)
             else if (!videoOnlyUrl.isNullOrBlank() && !audioUrl.isNullOrBlank()) {
-                Log.d(TAG, "Downloading separate video (0..75%) and audio (75..92%) streams for $vidId")
+                Log.d(TAG, "Downloading video + audio streams concurrently for $vidId")
+                val videoProgress = AtomicLong(0L)
+                val audioProgress = AtomicLong(0L)
+                val lastUiUpdate = AtomicLong(0L)
 
-                // Download video track
-                downloadToFile(
-                    url = videoOnlyUrl,
-                    destFile = tempVideoFile,
-                    startProgress = 1,
-                    endProgress = 75,
-                    onProgress = { p -> updateProgress(vidId, p) }
-                )
+                fun reportCombinedProgress() {
+                    val now = System.currentTimeMillis()
+                    val prev = lastUiUpdate.get()
+                    if (now - prev > 200 && lastUiUpdate.compareAndSet(prev, now)) {
+                        val combined = (videoProgress.get() * 0.80 + audioProgress.get() * 0.20).toInt()
+                        val scaled = (1 + (combined * 91 / 100)).coerceIn(1, 92)
+                        updateProgress(vidId, scaled)
+                    }
+                }
 
-                // Download audio track
-                downloadToFile(
-                    url = audioUrl,
-                    destFile = tempAudioFile,
-                    startProgress = 75,
-                    endProgress = 92,
-                    onProgress = { p -> updateProgress(vidId, p) }
-                )
+                coroutineScope {
+                    val videoJob = async(Dispatchers.IO) {
+                        downloadToFileParallel(
+                            url = videoOnlyUrl,
+                            destFile = tempVideoFile,
+                            startProgress = 0,
+                            endProgress = 100,
+                            maxConnections = VIDEO_PARALLEL_CONNECTIONS,
+                            onProgress = { p ->
+                                videoProgress.set(p.toLong())
+                                reportCombinedProgress()
+                            }
+                        )
+                    }
+                    val audioJob = async(Dispatchers.IO) {
+                        downloadToFileParallel(
+                            url = audioUrl,
+                            destFile = tempAudioFile,
+                            startProgress = 0,
+                            endProgress = 100,
+                            maxConnections = AUDIO_PARALLEL_CONNECTIONS,
+                            onProgress = { p ->
+                                audioProgress.set(p.toLong())
+                                reportCombinedProgress()
+                            }
+                        )
+                    }
+                    videoJob.await()
+                    audioJob.await()
+                }
 
                 // Mux video and audio together into completedTempFile
                 updateProgress(vidId, 95)
@@ -424,12 +472,13 @@ object VideoDownloadManager {
             }
             // Strategy C: Direct fallback to best available stream
             else if (!videoOnlyUrl.isNullOrBlank()) {
-                Log.d(TAG, "Downloading fallback direct stream for $vidId")
-                downloadToFile(
+                Log.d(TAG, "Downloading fallback direct stream with parallel chunks for $vidId")
+                downloadToFileParallel(
                     url = videoOnlyUrl,
                     destFile = completedTempFile,
                     startProgress = 1,
                     endProgress = 98,
+                    maxConnections = VIDEO_PARALLEL_CONNECTIONS,
                     onProgress = { p -> updateProgress(vidId, p) }
                 )
             } else {
@@ -517,9 +566,12 @@ object VideoDownloadManager {
                 val targetDir = getDownloadDir(context)
                 val targetFile = File(targetDir, finalFileName)
                 if (targetFile.exists()) targetFile.delete()
-                completedTempFile.inputStream().use { inStream ->
-                    FileOutputStream(targetFile).use { outStream ->
-                        inStream.copyTo(outStream)
+                val moved = try { completedTempFile.renameTo(targetFile) } catch (_: Exception) { false }
+                if (!moved) {
+                    completedTempFile.inputStream().use { inStream ->
+                        FileOutputStream(targetFile).use { outStream ->
+                            inStream.copyTo(outStream, bufferSize = IO_BUFFER_SIZE)
+                        }
                     }
                 }
                 finalDestinationPath = targetFile.absolutePath
@@ -548,6 +600,152 @@ object VideoDownloadManager {
         }
     }
 
+    private fun buildStreamRequest(url: String, rangeHeader: String? = null): Request {
+        val builder = Request.Builder()
+            .url(url)
+            .addHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36")
+            .addHeader("Accept-Language", "en-US,en;q=0.9")
+            .addHeader("Cookie", "PREF=f6=40000000&hl=en&gl=US; SOCS=CAI")
+        if (!rangeHeader.isNullOrBlank()) {
+            builder.addHeader("Range", rangeHeader)
+        }
+        return builder.build()
+    }
+
+    private fun probeRangeSupport(url: String): Long? {
+        return try {
+            client.newCall(buildStreamRequest(url, "bytes=0-0")).execute().use { response ->
+                if (response.code == 206) {
+                    val contentRange = response.header("Content-Range") ?: return null
+                    val total = contentRange.substringAfter('/', "").trim().toLongOrNull()
+                    if (total != null && total > 0L) total else null
+                } else {
+                    null
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Range probe failed, falling back to single stream: ${e.message}")
+            null
+        }
+    }
+
+    private suspend fun downloadToFileParallel(
+        url: String,
+        destFile: File,
+        startProgress: Int,
+        endProgress: Int,
+        maxConnections: Int,
+        onProgress: (Int) -> Unit
+    ) {
+        val totalLength = probeRangeSupport(url)
+        if (totalLength == null || totalLength < MIN_PARALLEL_SIZE_BYTES || maxConnections <= 1) {
+            Log.d(TAG, "Using single-stream download (len=$totalLength)")
+            downloadToFile(url, destFile, startProgress, endProgress, onProgress)
+            return
+        }
+
+        if (destFile.exists()) destFile.delete()
+        try {
+            // Pre-allocate destination file so parallel chunk workers can write directly to offsets
+            RandomAccessFile(destFile, "rw").use { raf ->
+                raf.setLength(totalLength)
+            }
+
+            // Build byte ranges sized between 1 MB and 8 MB to keep YouTube CDN fast & resilient
+            val targetChunkSize = (totalLength / (maxConnections * 2L))
+                .coerceIn(MIN_CHUNK_BYTES, MAX_CHUNK_BYTES)
+            val ranges = mutableListOf<LongRange>()
+            var offset = 0L
+            while (offset < totalLength) {
+                val end = (offset + targetChunkSize - 1L).coerceAtMost(totalLength - 1L)
+                ranges.add(offset..end)
+                offset = end + 1L
+            }
+
+            val totalBytesRead = AtomicLong(0L)
+            val lastProgressUpdate = AtomicLong(0L)
+            val semaphore = Semaphore(maxConnections)
+
+            Log.d(TAG, "Parallel download started: ${totalLength / (1024 * 1024)} MB across ${ranges.size} chunks ($maxConnections concurrent)")
+
+            coroutineScope {
+                ranges.map { range ->
+                    async(Dispatchers.IO) {
+                        semaphore.withPermit {
+                            downloadChunkWithRetry(
+                                url = url,
+                                destFile = destFile,
+                                rangeStart = range.first,
+                                rangeEnd = range.last,
+                                onBytesRead = { count ->
+                                    val totalRead = totalBytesRead.addAndGet(count)
+                                    val now = System.currentTimeMillis()
+                                    val prev = lastProgressUpdate.get()
+                                    if (now - prev > 200 && lastProgressUpdate.compareAndSet(prev, now)) {
+                                        val fraction = (totalRead.toFloat() / totalLength.toFloat()).coerceIn(0f, 1f)
+                                        val scaled = (startProgress + fraction * (endProgress - startProgress))
+                                            .toInt()
+                                            .coerceIn(startProgress, endProgress)
+                                        onProgress(scaled)
+                                    }
+                                }
+                            )
+                        }
+                    }
+                }.awaitAll()
+            }
+            onProgress(endProgress)
+        } catch (e: Exception) {
+            Log.w(TAG, "Parallel ranged download failed (${e.message}), falling back to single-stream")
+            if (destFile.exists()) destFile.delete()
+            downloadToFile(url, destFile, startProgress, endProgress, onProgress)
+        }
+    }
+
+    private fun downloadChunkWithRetry(
+        url: String,
+        destFile: File,
+        rangeStart: Long,
+        rangeEnd: Long,
+        onBytesRead: (Long) -> Unit
+    ) {
+        var currentOffset = rangeStart
+        var attempt = 0
+        val buffer = ByteArray(IO_BUFFER_SIZE)
+
+        while (currentOffset <= rangeEnd) {
+            try {
+                val request = buildStreamRequest(url, "bytes=$currentOffset-$rangeEnd")
+                client.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful || (response.code != 206 && currentOffset > 0L)) {
+                        throw Exception("HTTP ${response.code}: ${response.message}")
+                    }
+                    val body = response.body ?: throw Exception("Empty chunk response body")
+                    body.byteStream().use { input ->
+                        RandomAccessFile(destFile, "rw").use { raf ->
+                            raf.seek(currentOffset)
+                            var bytesRead: Int
+                            while (input.read(buffer).also { bytesRead = it } != -1) {
+                                val remaining = (rangeEnd - currentOffset + 1L)
+                                val toWrite = bytesRead.toLong().coerceAtMost(remaining).toInt()
+                                if (toWrite <= 0) break
+                                raf.write(buffer, 0, toWrite)
+                                currentOffset += toWrite
+                                onBytesRead(toWrite.toLong())
+                            }
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                attempt++
+                if (attempt >= MAX_CHUNK_RETRIES) {
+                    throw e
+                }
+                Thread.sleep(250L * attempt)
+            }
+        }
+    }
+
     private fun downloadToFile(
         url: String,
         destFile: File,
@@ -557,12 +755,7 @@ object VideoDownloadManager {
     ) {
         if (destFile.exists()) destFile.delete()
 
-        val request = Request.Builder()
-            .url(url)
-            .addHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36")
-            .addHeader("Accept-Language", "en-US,en;q=0.9")
-            .addHeader("Cookie", "PREF=f6=40000000&hl=en&gl=US; SOCS=CAI")
-            .build()
+        val request = buildStreamRequest(url)
 
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) {
@@ -574,7 +767,7 @@ object VideoDownloadManager {
             val inputStream = body.byteStream()
             val outputStream = FileOutputStream(destFile)
 
-            val buffer = ByteArray(32 * 1024)
+            val buffer = ByteArray(IO_BUFFER_SIZE)
             var bytesRead: Int
             var totalBytesRead = 0L
             var lastProgressUpdate = 0L
@@ -586,7 +779,7 @@ object VideoDownloadManager {
                         totalBytesRead += bytesRead
 
                         val now = System.currentTimeMillis()
-                        if (contentLength > 0 && (now - lastProgressUpdate > 250)) {
+                        if (contentLength > 0 && (now - lastProgressUpdate > 200)) {
                             val fraction = totalBytesRead.toFloat() / contentLength
                             val scaledProgress = (startProgress + fraction * (endProgress - startProgress)).toInt().coerceIn(startProgress, endProgress)
                             onProgress(scaledProgress)
