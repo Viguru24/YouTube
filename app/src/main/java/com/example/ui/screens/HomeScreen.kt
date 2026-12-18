@@ -93,6 +93,8 @@ fun HomeScreen(
     dislikedVideoIds: Set<String> = emptySet(),
     onMuteChannel: (String) -> Unit = {},
     onLoadMore: () -> Unit = {},
+    isLoadingMore: Boolean = false,
+    hasMoreResults: Boolean = true,
     selectedTimeFilter: String = "Any Time",
     onTimeFilterSelected: (String) -> Unit = {},
     selectedDurationFilter: String = "Any Duration",
@@ -120,14 +122,16 @@ fun HomeScreen(
         focusManager.clearFocus(force = true)
     }
 
-    // Automatically remove keyboard and clear focus as soon as the user scrolls results or feed
+    var isSearchExpanded by remember { mutableStateOf(searchQuery.isNotEmpty()) }
+    var showSearchHistory by remember { mutableStateOf(false) }
+
+    // Automatically remove keyboard, clear focus, and tuck away recent searches as soon as the user scrolls
     LaunchedEffect(gridState.isScrollInProgress) {
         if (gridState.isScrollInProgress) {
+            showSearchHistory = false
             dismissKeyboard()
         }
     }
-
-    var isSearchExpanded by remember { mutableStateOf(searchQuery.isNotEmpty()) }
     var searchTextFieldValue by remember {
         mutableStateOf(
             TextFieldValue(
@@ -150,6 +154,25 @@ fun HomeScreen(
         }
         if (searchQuery.isNotEmpty() && !isSearchExpanded) {
             isSearchExpanded = true
+        }
+    }
+
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var recentSearches by remember { mutableStateOf(com.example.data.SearchHistoryStore.getHistory(context)) }
+    val submitSearchQuery: (String) -> Unit = { raw ->
+        val trimmed = raw.trim()
+        if (trimmed.isNotEmpty()) {
+            recentSearches = com.example.data.SearchHistoryStore.addQuery(context, trimmed)
+        }
+        onSearchQueryChanged(raw)
+    }
+
+    // Persist the query you actually searched promptly after it settles
+    LaunchedEffect(searchQuery) {
+        val settled = searchQuery.trim()
+        if (settled.length >= 2) {
+            kotlinx.coroutines.delay(700L)
+            recentSearches = com.example.data.SearchHistoryStore.addQuery(context, settled)
         }
     }
 
@@ -236,7 +259,6 @@ fun HomeScreen(
         dismissKeyboard()
     }
     val strings = com.example.util.LocalAppStrings.current
-    val context = androidx.compose.ui.platform.LocalContext.current
 
     // Voice to Text Speech Recognizer Launcher
     val speechRecognizerLauncher = rememberLauncherForActivityResult(
@@ -252,7 +274,7 @@ fun HomeScreen(
                     text = spokenText,
                     selection = TextRange(spokenText.length)
                 )
-                onSearchQueryChanged(spokenText)
+                submitSearchQuery(spokenText)
                 isSearchExpanded = true
                 dismissKeyboard()
             }
@@ -280,7 +302,10 @@ fun HomeScreen(
 
     LaunchedEffect(isSearchExpanded) {
         if (isSearchExpanded) {
+            showSearchHistory = true
             focusRequester.requestFocus()
+        } else {
+            showSearchHistory = false
         }
     }
 
@@ -289,10 +314,19 @@ fun HomeScreen(
             if (isSearchExpanded) {
                 HomeSearchTopBar(
                     searchTextFieldValue = searchTextFieldValue,
-                    onSearchTextFieldValueChange = { searchTextFieldValue = it },
+                    onSearchTextFieldValueChange = { newVal ->
+                        searchTextFieldValue = newVal
+                        if (isSearchExpanded) showSearchHistory = true
+                    },
                     searchQuery = searchQuery,
-                    onSearchQueryChanged = onSearchQueryChanged,
-                    onSearchExpandedChange = { isSearchExpanded = it },
+                    onSearchQueryChanged = { q ->
+                        showSearchHistory = false
+                        submitSearchQuery(q)
+                    },
+                    onSearchExpandedChange = { expanded ->
+                        isSearchExpanded = expanded
+                        showSearchHistory = expanded
+                    },
                     dismissKeyboard = dismissKeyboard,
                     launchVoiceSearch = launchVoiceSearch,
                     focusRequester = focusRequester,
@@ -352,6 +386,39 @@ fun HomeScreen(
                 .fillMaxSize()
                 .padding(paddingValues)
         ) {
+            val showHistoryPanel = isSearchExpanded && (
+                showSearchHistory ||
+                searchTextFieldValue.text.isBlank() ||
+                searchQuery.isBlank()
+            )
+            if (showHistoryPanel) {
+                val filteredHistory = remember(recentSearches, searchTextFieldValue.text) {
+                    val typed = searchTextFieldValue.text.trim()
+                    if (typed.isEmpty()) recentSearches
+                    else recentSearches.filter { it.contains(typed, ignoreCase = true) }
+                }
+                HomeSearchHistoryPanel(
+                    queries = filteredHistory,
+                    onSelectQuery = { selected ->
+                        if (selectedSubscribedChannel.isNotBlank()) {
+                            onSubscribedChannelSelected("")
+                        }
+                        showSearchHistory = false
+                        searchTextFieldValue = TextFieldValue(
+                            text = selected,
+                            selection = TextRange(selected.length)
+                        )
+                        submitSearchQuery(selected)
+                        dismissKeyboard()
+                    },
+                    onRemoveQuery = { toRemove ->
+                        recentSearches = com.example.data.SearchHistoryStore.removeQuery(context, toRemove)
+                    },
+                    onClearAll = {
+                        recentSearches = com.example.data.SearchHistoryStore.clear(context)
+                    }
+                )
+            }
             HomeFilterBar(
                 searchQuery = searchQuery,
                 selectedCategory = selectedCategory,
@@ -414,6 +481,8 @@ fun HomeScreen(
                 coroutineScope = coroutineScope,
                 categories = categories,
                 onLoadMore = onLoadMore,
+                isLoadingMore = isLoadingMore,
+                hasMoreResults = hasMoreResults,
                 onRefreshFeed = onRefreshFeed,
                 onRefreshSubscribedChannel = onRefreshSubscribedChannel,
                 onSubscribedChannelSelected = onSubscribedChannelSelected,

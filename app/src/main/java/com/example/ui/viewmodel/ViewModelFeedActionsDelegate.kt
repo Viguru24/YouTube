@@ -87,6 +87,7 @@ internal class ViewModelFeedActionsDelegate(
                 state.feedBatchIndex = 0
                 state.channelBatchIndex = 0
                 state.currentSearchBatchIndex = 0
+                state._hasMoreResults.value = true
                 state.selectedSubscribedChannel.value = ""
                 state.searchQuery.value = ""
                 state.selectedCategory.value = "⚡ Latest"
@@ -240,6 +241,8 @@ internal class ViewModelFeedActionsDelegate(
                         val updated = (state._categoryVideos.value + unDisliked).distinctBy { it.youtubeId }
                         state._categoryVideos.value = updated
                         unDisliked.forEach { v -> state.repository.saveVideo(v) }
+                    } else {
+                        state._hasMoreResults.value = false
                     }
                 }
             } finally {
@@ -266,6 +269,8 @@ internal class ViewModelFeedActionsDelegate(
                         )
                     state._categoryVideos.value = updated
                     newBatch.forEach { v -> state.repository.saveVideo(v) }
+                } else {
+                    state._hasMoreResults.value = false
                 }
             } finally {
                 state.isLoadingMore = false
@@ -278,6 +283,7 @@ internal class ViewModelFeedActionsDelegate(
     fun selectSubscribedChannel(channelName: String) {
         state.selectedSubscribedChannel.value = channelName
         state.channelBatchIndex = 0
+        state._hasMoreResults.value = true
         if (channelName.isNotBlank()) {
             state.searchQuery.value = ""
             state.scope.launch(kotlinx.coroutines.Dispatchers.IO) {
@@ -317,9 +323,9 @@ internal class ViewModelFeedActionsDelegate(
 
     fun loadMoreSearchResults() {
         val currentQuery = state.searchQuery.value.trim()
-        if (currentQuery.isBlank() || state.isLoadingMore) return
+        if (currentQuery.isBlank() || state.isLoadingMore || !state._hasMoreResults.value) return
         state.isLoadingMore = true
-        state.scope.launch {
+        state.scope.launch(kotlinx.coroutines.Dispatchers.IO) {
             try {
                 state.currentSearchBatchIndex++
                 val existingIds = state._liveSearchResults.value.mapTo(mutableSetOf()) { it.youtubeId }
@@ -332,14 +338,19 @@ internal class ViewModelFeedActionsDelegate(
                     typeFilter = state.selectedTypeFilter.value,
                     existingIds = existingIds
                 )
-                if (newBatch.isNotEmpty()) {
+                val fresh = newBatch.filter { it.youtubeId !in existingIds }.distinctBy { it.youtubeId }
+                if (fresh.isNotEmpty()) {
                     // Append freshly loaded videos cleanly at the bottom so infinite scroll advances visibly
-                    val fresh = newBatch.filter { it.youtubeId !in existingIds }.distinctBy { it.youtubeId }
-                    if (fresh.isNotEmpty()) {
-                        state._liveSearchResults.value = (state._liveSearchResults.value + fresh).distinctBy { it.youtubeId }
-                        fresh.forEach { v -> state.repository.saveVideo(v) }
-                    }
+                    state._liveSearchResults.value = (state._liveSearchResults.value + fresh).distinctBy { it.youtubeId }
+                    fresh.forEach { v -> state.repository.saveVideo(v) }
+                } else {
+                    state._hasMoreResults.value = false
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.e("YouTubeViewModel", "loadMoreSearchResults error: ${e.message}")
+                state._hasMoreResults.value = false
             } finally {
                 state.isLoadingMore = false
             }
@@ -348,6 +359,7 @@ internal class ViewModelFeedActionsDelegate(
 
     fun refreshFeed() {
         onTriggerVpsSync()
+        state._hasMoreResults.value = true
         val cat = state.selectedCategory.value
         if (cat == "All" || cat.contains("Latest", ignoreCase = true)) {
             refreshTrendingFeed()

@@ -83,7 +83,13 @@ internal class ViewModelSharedState(
 
     internal val _searchCache = java.util.concurrent.ConcurrentHashMap<String, List<VideoEntity>>()
     internal var channelBatchIndex = 0
-    internal var isLoadingMore = false
+    internal val _isLoadingMore = MutableStateFlow(false)
+    internal val isLoadingMoreFlow: StateFlow<Boolean> = _isLoadingMore.asStateFlow()
+    internal var isLoadingMore: Boolean
+        get() = _isLoadingMore.value
+        set(value) { _isLoadingMore.value = value }
+    internal val _hasMoreResults = MutableStateFlow(true)
+    internal val hasMoreResults: StateFlow<Boolean> = _hasMoreResults.asStateFlow()
     internal val selectedSubscribedChannel = MutableStateFlow("")
     internal val categories: StateFlow<List<PlaylistCategoryEntity>> = repository.categories
         .stateIn(scope, SharingStarted.WhileSubscribed(5000), emptyList())

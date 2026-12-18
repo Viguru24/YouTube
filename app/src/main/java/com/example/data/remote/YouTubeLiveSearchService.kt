@@ -141,7 +141,9 @@ object YouTubeLiveSearchService {
                     val safeNext = if (!nextToken.isNullOrBlank() && nextToken != token) nextToken else null
                     YouTubeSearchClient.setSearchToken(searchTokenKey, safeNext)
                     YouTubeSearchParsers.walkJsonTree(jsonObj, seenIds, "YouTube", results, depth = 0)
+                    YouTubeSearchClient.logD("YouTubeLiveSearchService", "Continuation parsed ${results.size} items, hasNext=${safeNext != null}")
                 } else {
+                    YouTubeSearchClient.logD("YouTubeLiveSearchService", "Continuation HTTP ${response.code}")
                     YouTubeSearchClient.setSearchToken(searchTokenKey, null)
                 }
             }
@@ -228,18 +230,26 @@ object YouTubeLiveSearchService {
 
         val jobs = mutableListOf<kotlinx.coroutines.Job>()
 
+        // When a duration or type filter is active, let the server-side filtered search own the continuation token
+        // so every continuation page returns 100% matching videos instead of trickling 1-by-1 through client filtering.
+        val hasDurationOrTypeSp = (durationSpParam != null) ||
+            (effectiveSort == "Longest") ||
+            (effectiveSort == "Shortest") ||
+            (typeSpParam != null)
+        val baseSearchTokenKey = if (hasDurationOrTypeSp) null else cacheKey
+
         if (isTodayRequested) {
             // Priority: YouTube Today filter (&sp=EgIIAg%253D%253D) and Today + Upload Date (&sp=CAISBBABGAE%253D)
             jobs.add(async {
                 try {
-                    val today = searchWebHtmlInternal(trimmed, customSortParam = "&sp=EgIIAg%253D%253D")
+                    val today = searchWebHtmlInternal(trimmed, customSortParam = "&sp=EgIIAg%253D%253D", searchTokenKey = baseSearchTokenKey)
                         .filter { !YouTubeUtils.isForeignLanguageContent(it.title, it.channelName) }
                     results.addAll(today)
                 } catch (e: Exception) { }
             })
             jobs.add(async {
                 try {
-                    val todaySorted = searchWebHtmlInternal(trimmed, customSortParam = "&sp=CAISBBABGAE%253D")
+                    val todaySorted = searchWebHtmlInternal(trimmed, customSortParam = "&sp=CAISBBABGAE%253D", searchTokenKey = baseSearchTokenKey)
                         .filter { !YouTubeUtils.isForeignLanguageContent(it.title, it.channelName) }
                     results.addAll(todaySorted)
                 } catch (e: Exception) { }
@@ -247,7 +257,7 @@ object YouTubeLiveSearchService {
         } else if (isHourRequested) {
             jobs.add(async {
                 try {
-                    val lastHour = searchWebHtmlInternal(trimmed, customSortParam = "&sp=EgIIAQ%253D%253D")
+                    val lastHour = searchWebHtmlInternal(trimmed, customSortParam = "&sp=EgIIAQ%253D%253D", searchTokenKey = baseSearchTokenKey)
                         .filter { !YouTubeUtils.isForeignLanguageContent(it.title, it.channelName) }
                     results.addAll(lastHour)
                 } catch (e: Exception) { }
@@ -255,7 +265,7 @@ object YouTubeLiveSearchService {
         } else if (isWeekRequested) {
             jobs.add(async {
                 try {
-                    val thisWeek = searchWebHtmlInternal(trimmed, customSortParam = "&sp=EgIIAw%253D%253D")
+                    val thisWeek = searchWebHtmlInternal(trimmed, customSortParam = "&sp=EgIIAw%253D%253D", searchTokenKey = baseSearchTokenKey)
                         .filter { !YouTubeUtils.isForeignLanguageContent(it.title, it.channelName) }
                     results.addAll(thisWeek)
                 } catch (e: Exception) { }
@@ -263,7 +273,7 @@ object YouTubeLiveSearchService {
         } else if (isMonthRequested) {
             jobs.add(async {
                 try {
-                    val thisMonth = searchWebHtmlInternal(trimmed, customSortParam = "&sp=EgIIBA%253D%253D")
+                    val thisMonth = searchWebHtmlInternal(trimmed, customSortParam = "&sp=EgIIBA%253D%253D", searchTokenKey = baseSearchTokenKey)
                         .filter { !YouTubeUtils.isForeignLanguageContent(it.title, it.channelName) }
                     results.addAll(thisMonth)
                 } catch (e: Exception) { }
@@ -271,7 +281,7 @@ object YouTubeLiveSearchService {
         } else if (isYearRequested) {
             jobs.add(async {
                 try {
-                    val thisYear = searchWebHtmlInternal(trimmed, customSortParam = "&sp=EgIIBQ%253D%253D")
+                    val thisYear = searchWebHtmlInternal(trimmed, customSortParam = "&sp=EgIIBQ%253D%253D", searchTokenKey = baseSearchTokenKey)
                         .filter { !YouTubeUtils.isForeignLanguageContent(it.title, it.channelName) }
                     results.addAll(thisYear)
                 } catch (e: Exception) { }
@@ -280,7 +290,7 @@ object YouTubeLiveSearchService {
             // Ultra-fast targeted query: single upload-date sorted search provides the freshest videos without flooding the network
             jobs.add(async {
                 try {
-                    val dateSorted = searchWebHtmlInternal(trimmed, sortByUploadDate = true, searchTokenKey = cacheKey)
+                    val dateSorted = searchWebHtmlInternal(trimmed, sortByUploadDate = true, searchTokenKey = baseSearchTokenKey)
                         .filter { !YouTubeUtils.isForeignLanguageContent(it.title, it.channelName) }
                     results.addAll(dateSorted)
                 } catch (e: Exception) {
@@ -290,7 +300,7 @@ object YouTubeLiveSearchService {
         } else if (effectiveSort == "Most Viewed") {
             jobs.add(async {
                 try {
-                    val pop = searchWebHtmlInternal(trimmed, customSortParam = "&sp=CAMSAhAB", searchTokenKey = cacheKey)
+                    val pop = searchWebHtmlInternal(trimmed, customSortParam = "&sp=CAMSAhAB", searchTokenKey = baseSearchTokenKey)
                         .filter { !YouTubeUtils.isForeignLanguageContent(it.title, it.channelName) }
                     results.addAll(pop)
                 } catch (e: Exception) {
@@ -300,7 +310,7 @@ object YouTubeLiveSearchService {
         } else if (effectiveSort == "Top Rated") {
             jobs.add(async {
                 try {
-                    val rated = searchWebHtmlInternal(trimmed, customSortParam = "&sp=CAE%253D", searchTokenKey = cacheKey)
+                    val rated = searchWebHtmlInternal(trimmed, customSortParam = "&sp=CAE%253D", searchTokenKey = baseSearchTokenKey)
                         .filter { !YouTubeUtils.isForeignLanguageContent(it.title, it.channelName) }
                     results.addAll(rated)
                 } catch (e: Exception) {
@@ -310,7 +320,7 @@ object YouTubeLiveSearchService {
         } else {
             jobs.add(async {
                 try {
-                    val std = searchWebHtmlInternal(trimmed, sortByUploadDate = false, searchTokenKey = cacheKey)
+                    val std = searchWebHtmlInternal(trimmed, sortByUploadDate = false, searchTokenKey = baseSearchTokenKey)
                         .filter { !YouTubeUtils.isForeignLanguageContent(it.title, it.channelName) }
                     results.addAll(std)
                 } catch (e: Exception) {
@@ -328,7 +338,7 @@ object YouTubeLiveSearchService {
         if (effectiveDurationOrLengthSp != null) {
             jobs.add(async {
                 try {
-                    val durFiltered = searchWebHtmlInternal(trimmed, customSortParam = effectiveDurationOrLengthSp)
+                    val durFiltered = searchWebHtmlInternal(trimmed, customSortParam = effectiveDurationOrLengthSp, searchTokenKey = cacheKey)
                         .filter { !YouTubeUtils.isForeignLanguageContent(it.title, it.channelName) }
                     results.addAll(durFiltered)
                 } catch (e: Exception) { }
@@ -337,7 +347,7 @@ object YouTubeLiveSearchService {
         if (typeSpParam != null && typeSpParam != effectiveDurationOrLengthSp) {
             jobs.add(async {
                 try {
-                    val typeFiltered = searchWebHtmlInternal(trimmed, customSortParam = typeSpParam)
+                    val typeFiltered = searchWebHtmlInternal(trimmed, customSortParam = typeSpParam, searchTokenKey = if (effectiveDurationOrLengthSp == null) cacheKey else null)
                         .filter { !YouTubeUtils.isForeignLanguageContent(it.title, it.channelName) }
                     results.addAll(typeFiltered)
                 } catch (e: Exception) { }
@@ -360,27 +370,34 @@ object YouTubeLiveSearchService {
 
         jobs.forEach { it.join() }
 
-        // Fast fallback: If date sort returned very few results, supplement with standard search
-        if (results.size < 8 && effectiveSort == "Latest") {
+        // Fast fallback: If date sort returned very few unique results, supplement with standard search
+        val distinctAfterJobs = results.map { it.youtubeId }.toSet().size
+        if (distinctAfterJobs < 8 && effectiveSort == "Latest") {
             try {
-                val stdFallback = searchWebHtmlInternal(trimmed, sortByUploadDate = false)
+                val stdFallback = searchWebHtmlInternal(trimmed, sortByUploadDate = false, searchTokenKey = cacheKey)
                     .filter { !YouTubeUtils.isForeignLanguageContent(it.title, it.channelName) }
                 results.addAll(stdFallback)
-            } catch (e: Exception) { }
+            } catch (e: Exception) {
+                YouTubeSearchClient.logD("YouTubeLiveSearchService", "Std fallback error: ${e.message}")
+            }
         }
 
         // If continuation token was saved for this query and we need more videos, fetch continuation batch to fill up to 60+ items
         val token = YouTubeSearchClient.getSearchToken(cacheKey)
-        if (results.size < 40 && !token.isNullOrBlank()) {
+        val distinctBeforeCont = results.map { it.youtubeId }.toSet().size
+        if (distinctBeforeCont < 40 && !token.isNullOrBlank()) {
             try {
                 val seenSet = results.map { it.youtubeId }.toMutableSet()
                 val contBatch = fetchSearchContinuationBatch(token, seenSet, maxResults = 35, searchTokenKey = cacheKey)
                 results.addAll(contBatch)
-            } catch (e: Exception) { }
+            } catch (e: Exception) {
+                YouTubeSearchClient.logD("YouTubeLiveSearchService", "Search continuation error: ${e.message}")
+            }
         }
 
-        // Fallback: If still few results, try NewPipe
-        if (results.size < 5) {
+        // Fallback: If still few unique results, try NewPipe
+        val distinctBeforeNewPipe = results.map { it.youtubeId }.toSet().size
+        if (distinctBeforeNewPipe < 5) {
             try {
                 val service = org.schabi.newpipe.extractor.ServiceList.YouTube
                 val extractor = service.getSearchExtractor(trimmed)
@@ -460,6 +477,7 @@ object YouTubeLiveSearchService {
         }
 
         val enrichedResults = enrichGenericChannelNames(finalResults)
+        YouTubeSearchClient.logD("YouTubeLiveSearchService", "searchRealYouTubeVideos('$trimmed', sort=$effectiveSort) -> ${enrichedResults.size} videos")
         YouTubeSearchClient.putCache(cacheKey, enrichedResults)
         return@withContext enrichedResults
     }
@@ -477,9 +495,9 @@ object YouTubeLiveSearchService {
         durationFilter: String = "Any Duration",
         typeFilter: String = "All",
         existingIds: Set<String> = emptySet()
-    ): List<VideoEntity> {
+    ): List<VideoEntity> = withContext(Dispatchers.IO) {
         val trimmed = query.trim()
-        if (trimmed.isEmpty()) return emptyList()
+        if (trimmed.isEmpty()) return@withContext emptyList()
 
         val normalized = normalizeSortOption(sortOption)
         val cacheKey = "search:$trimmed:$normalized:$timeFilter:$durationFilter:$typeFilter"
@@ -498,7 +516,7 @@ object YouTubeLiveSearchService {
                 searchTokenKey = cacheKey
             ).filter { !YouTubeUtils.isForeignLanguageContent(it.title, it.channelName) && it.youtubeId !in existingIds }
             if (continuationBatch.isNotEmpty()) {
-                return continuationBatch
+                return@withContext continuationBatch
             }
         }
 
@@ -533,10 +551,10 @@ object YouTubeLiveSearchService {
                 typeFilter = typeFilter
             ).filter { it.youtubeId !in existingIds }
             if (fetched.isNotEmpty()) {
-                return fetched
+                return@withContext fetched
             }
         }
-        return emptyList()
+        return@withContext emptyList()
     }
 
 
@@ -562,7 +580,10 @@ object YouTubeLiveSearchService {
                 if (response.isSuccessful) {
                     val html = response.body?.string() ?: ""
                     val parsed = YouTubeSearchParsers.parseVideoRenderers(html, "YouTube", captureSearchToken = true, searchTokenKey = searchTokenKey)
+                    YouTubeSearchClient.logD("YouTubeLiveSearchService", "searchWebHtmlInternal('$query', sp='$sortParam') -> ${parsed.size} videos (html=${html.length})")
                     if (parsed.isNotEmpty()) return parsed
+                } else {
+                    YouTubeSearchClient.logD("YouTubeLiveSearchService", "searchWebHtmlInternal('$query') HTTP ${response.code}")
                 }
             }
         } catch (e: Exception) {

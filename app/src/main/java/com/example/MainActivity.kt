@@ -425,6 +425,8 @@ fun MainAppContent(
     val selectedSubscribedChannel by viewModel.selectedSubscribedChannel.collectAsStateWithLifecycle()
     val liveSearchResults by viewModel.liveSearchResults.collectAsStateWithLifecycle()
     val categoryVideos by viewModel.categoryVideos.collectAsStateWithLifecycle()
+    val isLoadingMore by viewModel.isLoadingMore.collectAsStateWithLifecycle()
+    val hasMoreResults by viewModel.hasMoreResults.collectAsStateWithLifecycle()
     val shortsQueue by viewModel.shortsQueue.collectAsStateWithLifecycle()
 
     val downloadedVideos by viewModel.downloadedVideos.collectAsStateWithLifecycle()
@@ -692,6 +694,8 @@ fun MainAppContent(
                             dislikedVideoIds = dislikedVideoIds,
                             subscribedCreators = subscribedCreators,
                             onLoadMore = { viewModel.loadMoreCategoryVideos() },
+                            isLoadingMore = isLoadingMore,
+                            hasMoreResults = hasMoreResults,
                             selectedTimeFilter = selectedTimeFilter,
                             onTimeFilterSelected = { viewModel.selectedTimeFilter.value = it },
                             selectedDurationFilter = selectedDurationFilter,

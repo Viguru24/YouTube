@@ -43,8 +43,8 @@ internal object YouTubeSearchClient {
     }
 
     internal val client = OkHttpClient.Builder()
-        .connectTimeout(5, TimeUnit.SECONDS)
-        .readTimeout(5, TimeUnit.SECONDS)
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
         .build()
@@ -61,6 +61,7 @@ internal object YouTubeSearchClient {
     internal data class CacheEntry(val data: List<VideoEntity>, val timestamp: Long)
     internal val memoryCache = java.util.concurrent.ConcurrentHashMap<String, CacheEntry>()
     internal const val CACHE_TTL_MS = 10 * 60 * 1000L // 10 minutes
+    private const val MAX_CACHE_ENTRIES = 60
 
     fun getCached(key: String, forceRefresh: Boolean = false): List<VideoEntity>? {
         if (forceRefresh) return null
@@ -74,7 +75,19 @@ internal object YouTubeSearchClient {
 
     fun putCache(key: String, data: List<VideoEntity>) {
         if (data.isNotEmpty()) {
-            memoryCache[key] = CacheEntry(data, System.currentTimeMillis())
+            val now = System.currentTimeMillis()
+            // Auto-prune expired entries and cap cache size to prevent memory bloat
+            if (memoryCache.size >= MAX_CACHE_ENTRIES) {
+                memoryCache.entries.removeIf { now - it.value.timestamp > CACHE_TTL_MS }
+                if (memoryCache.size >= MAX_CACHE_ENTRIES) {
+                    val oldestKeys = memoryCache.entries
+                        .sortedBy { it.value.timestamp }
+                        .take(memoryCache.size - MAX_CACHE_ENTRIES + 10)
+                        .map { it.key }
+                    oldestKeys.forEach { memoryCache.remove(it) }
+                }
+            }
+            memoryCache[key] = CacheEntry(data, now)
         }
     }
 

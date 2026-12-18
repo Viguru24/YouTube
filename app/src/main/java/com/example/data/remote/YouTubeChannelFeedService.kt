@@ -162,6 +162,17 @@ internal object YouTubeChannelFeedService {
                 if (response.isSuccessful) {
                     val html = response.body?.string() ?: ""
                     val parsed = YouTubeSearchParsers.parseVideoRenderers(html, trimmed)
+                        .filter { v ->
+                            // Only accept genuine Shorts renderers (shortsLockupViewModel / reelItemRenderer)
+                            // or items explicitly tagged #shorts — NEVER full movies or regular videos!
+                            val isTrueShort = v.category.equals("Shorts", ignoreCase = true) ||
+                                v.title.contains("#shorts", ignoreCase = true) ||
+                                v.title.contains("#short", ignoreCase = true)
+                            val durSec = YouTubeUtils.parseFormattedTimeToSeconds(v.durationText)
+                            val isShortLen = !v.durationText.equals("LIVE", ignoreCase = true) &&
+                                (durSec == 0 || durSec in 1..185)
+                            isTrueShort && isShortLen && !v.title.contains("full movie", ignoreCase = true)
+                        }
                         .map {
                             it.copy(
                                 category = "Shorts",

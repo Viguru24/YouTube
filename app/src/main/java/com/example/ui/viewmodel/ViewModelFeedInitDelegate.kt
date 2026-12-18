@@ -242,6 +242,7 @@ internal class ViewModelFeedInitDelegate(
                     val trimmed = query.trim()
                     if (trimmed.isNotBlank()) {
                         state.currentSearchBatchIndex = 0
+                        state._hasMoreResults.value = true
                         val cacheKey = "${trimmed.lowercase()}:$sort:$timeFilter:$durationFilter:$typeFilter"
 
                         // Step 0: Check Instant In-Memory Cache first (<1ms)
@@ -257,6 +258,7 @@ internal class ViewModelFeedInitDelegate(
                         }
 
                         // Step B: Live Network Search in background without blocking
+                        state._isLoadingMore.value = true
                         try {
                             val normalizedSort = com.example.data.remote.YouTubeLiveSearchService.normalizeSortOption(sort)
                             val realVideos = com.example.data.remote.YouTubeLiveSearchService.searchRealYouTubeVideos(
@@ -276,12 +278,22 @@ internal class ViewModelFeedInitDelegate(
                                 sorted.firstOrNull()?.let { top ->
                                     com.example.data.remote.YouTubeStreamExtractor.prewarmStream(top.youtubeId, state.scope)
                                 }
+                            } else {
+                                android.util.Log.w("YouTubeViewModel", "Live search returned 0 results for '$trimmed' (sort=$normalizedSort)")
+                                state._hasMoreResults.value = false
                             }
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
                         } catch (e: Exception) {
                             android.util.Log.e("YouTubeViewModel", "Search error: ${e.message}")
+                            state._hasMoreResults.value = false
+                        } finally {
+                            state._isLoadingMore.value = false
                         }
                     } else {
                         state._liveSearchResults.value = emptyList()
+                        state._isLoadingMore.value = false
+                        state._hasMoreResults.value = true
                     }
                 }
         }

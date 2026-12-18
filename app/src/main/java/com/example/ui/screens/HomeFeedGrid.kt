@@ -82,6 +82,8 @@ internal fun ColumnScope.HomeFeedGrid(
     coroutineScope: CoroutineScope,
     categories: List<com.example.data.model.PlaylistCategoryEntity>,
     onLoadMore: () -> Unit,
+    isLoadingMore: Boolean = false,
+    hasMoreResults: Boolean = true,
     onRefreshFeed: () -> Unit,
     onRefreshSubscribedChannel: (String) -> Unit,
     onSubscribedChannelSelected: (String) -> Unit,
@@ -202,6 +204,7 @@ internal fun ColumnScope.HomeFeedGrid(
                         }
                     } else {
                         val fromQueue = shortsQueue.filter {
+                            com.example.util.YouTubeUtils.isShortVideo(it) &&
                             !isVideoHidden(it, false) &&
                             !com.example.util.YouTubeUtils.isForeignLanguageContent(it.title, it.channelName)
                         }
@@ -383,20 +386,37 @@ internal fun ColumnScope.HomeFeedGrid(
                     // Bottom loading indicator & infinite scroll anchor
                     if (mainVideosList.isNotEmpty()) {
                         item(span = { GridItemSpan(1) }) {
-                            LaunchedEffect(mainVideosList.size, searchQuery) {
-                                onLoadMore()
+                            LaunchedEffect(mainVideosList.size, searchQuery, hasMoreResults, isLoadingMore) {
+                                if (hasMoreResults && !isLoadingMore) {
+                                    onLoadMore()
+                                }
                             }
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 16.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(24.dp),
-                                    color = YouTubeRed,
-                                    strokeWidth = 2.5.dp
-                                )
+                            if (isLoadingMore) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 16.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(24.dp),
+                                        color = YouTubeRed,
+                                        strokeWidth = 2.5.dp
+                                    )
+                                }
+                            } else if (!hasMoreResults) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 16.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "No more results",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                                    )
+                                }
                             }
                         }
                     }

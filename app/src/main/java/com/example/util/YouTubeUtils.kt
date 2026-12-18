@@ -165,14 +165,19 @@ object YouTubeUtils {
      * Regular long/horizontal videos are NEVER classified as Shorts.
      */
     fun isShortVideo(video: VideoEntity): Boolean {
+        val titleLower = video.title.lowercase()
+        if (titleLower.contains("full movie") || video.durationText.equals("LIVE", ignoreCase = true)) {
+            return false
+        }
+        val durationSec = parseFormattedTimeToSeconds(video.durationText)
+        if (durationSec > 185) return false
+
         if (video.category.equals("Shorts", ignoreCase = true)) return true
 
-        val titleLower = video.title.lowercase()
         val hasShortsTag = titleLower.contains("#shorts") ||
                            titleLower.contains("#short") ||
                            titleLower.contains("/shorts/")
         if (hasShortsTag) {
-            val durationSec = parseFormattedTimeToSeconds(video.durationText)
             return durationSec in 1..185 || durationSec == 0
         }
 

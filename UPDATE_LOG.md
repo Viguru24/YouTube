@@ -4,6 +4,24 @@ All notable changes, fixes, and improvements across the Android client and Windo
 
 ---
 
+## 🚀 Release v2.2.4 (Build 64) — Persistent Search History, Reliable Search Pagination, Strict Shorts & Cache Hygiene (December 18, 2026)
+
+### 🕒 1. Persistent Recent Searches (`SearchHistoryStore.kt`, `HomeSearchHistoryPanel.kt`, `HomeScreen.kt`)
+- **Saved Across Restarts:** Persists up to 25 unique recent search queries locally in `SharedPreferences` (most recent first, ignoring URLs and blank/short inputs).
+- **1-Tap Re-Search & Live Filtering:** Displays a **Recent searches** panel directly below the search bar whenever the search box is open/empty or being edited, with live filtering, per-item remove (`×`), and **Clear all**.
+- **Stays Visible While Editing:** Uses an explicit `showSearchHistory` state so the list no longer vanishes after the 500ms search debounce, closing cleanly on submit, tap, or scroll.
+
+### 🔍 2. Search Timeout, Infinite Spinner & `> 20 min` Duration Fixes (`YouTubeSearchConstants.kt`, `YouTubeLiveSearchService.kt`, `ViewModelFeedInitDelegate.kt`, `ViewModelFeedActionsDelegate.kt`, `ViewModelSharedState.kt`, `YouTubeViewModel.kt`, `HomeFeedGrid.kt`, `MainActivity.kt`)
+- **Eliminated 2-Video Stall:** Raised `YouTubeSearchClient` OkHttp timeouts from `5s/5s` to `10s/12s` for large YouTube search HTML pages, preserved `searchTokenKey` on fallback searches, used distinct `youtubeId` counts, and moved pagination onto `Dispatchers.IO`.
+- **Real Loading & Exhaustion States:** Exposed observable `isLoadingMore` and `hasMoreResults` `StateFlow`s so the bottom spinner only shows while actively loading and cleanly switches to `"No more results"` when exhausted.
+- **Fast `> 20 min` Filtering:** Assigned the search continuation token to the server-side duration/type-filtered request (`&sp=EgIYAg%253D%253D`) instead of the unfiltered feed, so every continuation page returns full batches of matching long videos.
+- **Auto Cache Hygiene:** Added automatic expired-entry pruning and a 60-entry cap to `YouTubeSearchClient.memoryCache`.
+
+### 📱 3. Strict Shorts Filtering (`YouTubeChannelFeedService.kt`, `YouTubeUtils.kt`, `HomeFeedGrid.kt`)
+- **Zero Full Movies in Shorts:** `fetchChannelShorts()` now accepts only genuine Shorts renderers (`shortsLockupViewModel` / `reelItemRenderer`) or `#shorts` titles under 185 seconds, and `isShortVideo()` enforces `duration <= 185s` while rejecting `LIVE` and `"full movie"` items even if already cached.
+
+---
+
 ## 🚀 Release v2.2.4 (Build 60) — Parallel Ranged Downloads, Endless Search, Instant Startup & OTA Cache-Busting (December 18, 2026)
 
 ### ⚡ 1. High-Speed Parallel Ranged Downloader (`VideoDownloadManager.kt`)

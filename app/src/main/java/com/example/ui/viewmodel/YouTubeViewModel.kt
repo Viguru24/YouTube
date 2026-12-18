@@ -71,6 +71,8 @@ class YouTubeViewModel(application: Application) : AndroidViewModel(application)
     val areAdvertsEnabled: StateFlow<Boolean> = state.areAdvertsEnabled
     val liveSearchResults: StateFlow<List<VideoEntity>> = state.liveSearchResults
     val categoryVideos: StateFlow<List<VideoEntity>> = state.categoryVideos
+    val isLoadingMore: StateFlow<Boolean> = state.isLoadingMoreFlow
+    val hasMoreResults: StateFlow<Boolean> = state.hasMoreResults
     val subscribedCreators: StateFlow<List<String>> = state.subscribedCreators
     val dislikedVideoIds: StateFlow<Set<String>> = state.dislikedVideoIds
     val algorithmSettings: StateFlow<AlgorithmSettings> = state.algorithmSettings
