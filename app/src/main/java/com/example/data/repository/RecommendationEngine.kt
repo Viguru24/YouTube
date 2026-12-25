@@ -161,6 +161,7 @@ object RecommendationEngine {
             .filter { it.isNotEmpty() }
             .toSet()
 
+        val nowMs = System.currentTimeMillis()
         val scoredList = unmutedVideos.map { video ->
             var score = 50.0f
 
@@ -213,7 +214,7 @@ object RecommendationEngine {
             }
 
             // F. Freshness & Recency Engine (Dominant priority: minutes > hours >>> days)
-            val ageSeconds = YouTubeUtils.parsePublishedTimeToSeconds(video.publishedTimeText)
+            val ageSeconds = YouTubeUtils.getEffectiveAgeSeconds(video, nowMs)
             val recencyBonus = when {
                 ageSeconds <= 3600L -> 1200.0f - (ageSeconds / 60.0f) * 8.0f // 0-60 mins: 1200 down to 720 pts!
                 ageSeconds <= 86400L -> 720.0f - ((ageSeconds - 3600L) / 3600.0f) * 20.0f // 1-24 hrs: 720 down to 260 pts!
@@ -252,21 +253,24 @@ object RecommendationEngine {
             )
             .map { it.video }
 
-        // 4. Channel Diversity Cap: Enforce max 3 videos per channel in top 15, prioritizing newest
+        // 4. Channel Diversity Cap: Promote diverse channels in top 15 WITHOUT deleting any videos
         val finalDiverseList = mutableListOf<VideoEntity>()
+        val overflow = mutableListOf<VideoEntity>()
         val channelCounts = mutableMapOf<String, Int>()
 
         for (v in sortedList) {
             val count = channelCounts.getOrDefault(v.channelName, 0)
-            val isFresh = v.publishedTimeText.contains("hour", ignoreCase = true) || v.publishedTimeText.contains("min", ignoreCase = true)
-            // Allow up to 4 fresh videos for active creators, 2 for older videos
+            val isFresh = YouTubeUtils.getEffectiveAgeSeconds(v, nowMs) <= 86400L
+            // Allow up to 4 fresh videos for active creators in top 15, 2 for older videos
             val maxAllowed = if (isFresh) 4 else 2
             if (finalDiverseList.size < 15 && count >= maxAllowed) {
+                overflow.add(v)
                 continue
             }
             channelCounts[v.channelName] = count + 1
             finalDiverseList.add(v)
         }
+        finalDiverseList.addAll(overflow)
 
         return finalDiverseList
     }

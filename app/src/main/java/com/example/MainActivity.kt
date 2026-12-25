@@ -162,6 +162,7 @@ class MainActivity : ComponentActivity() {
         }
 
         // Ensure offline videos are hidden from Android Gallery & Google Photos (.nomedia protection)
+        com.example.data.remote.YouTubeLiveSearchService.initChannelCache(this)
         lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             com.example.data.remote.VideoDownloadManager.hideLegacyMoviesFromGallery(this@MainActivity)
         }
@@ -217,9 +218,11 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         exitedPipTimestampMs = 0L
         viewModel.triggerVpsSync()
-        try {
-            com.example.data.remote.RepeatCacheManager.pruneExpired(this)
-        } catch (_: Exception) {}
+        lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            try {
+                com.example.data.remote.RepeatCacheManager.pruneExpired(applicationContext)
+            } catch (_: Exception) {}
+        }
     }
 
     override fun onNewIntent(intent: android.content.Intent) {

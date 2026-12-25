@@ -619,8 +619,11 @@ object YouTubeLiveSearchService {
     suspend fun fetchChannelShorts(channelName: String, forceRefresh: Boolean = false): List<VideoEntity> =
         YouTubeChannelFeedService.fetchChannelShorts(channelName, forceRefresh)
 
-    suspend fun fetchSubscribedProfileFeed(subscribedChannels: List<String> = emptyList(), batchIndex: Int = 0, batchSize: Int = 16, forceRefresh: Boolean = false, onBatchUpdate: ((List<VideoEntity>) -> Unit)? = null): List<VideoEntity> =
-        YouTubeChannelFeedService.fetchSubscribedProfileFeed(subscribedChannels, batchIndex, batchSize, forceRefresh, onBatchUpdate)
+    fun initChannelCache(context: android.content.Context) =
+        YouTubeChannelFeedService.init(context)
+
+    suspend fun fetchSubscribedProfileFeed(subscribedChannels: List<String> = emptyList(), batchIndex: Int = 0, batchSize: Int = 24, forceRefresh: Boolean = false, onBatchUpdate: ((List<VideoEntity>) -> Unit)? = null, maxChannels: Int = 0): List<VideoEntity> =
+        YouTubeChannelFeedService.fetchSubscribedProfileFeed(subscribedChannels, batchIndex, batchSize, forceRefresh, onBatchUpdate, maxChannels)
 
     suspend fun fetchCategoryFeed(category: String, forceRefresh: Boolean = false): List<VideoEntity> =
         YouTubeShortsAndDiscoveryService.fetchCategoryFeed(category, forceRefresh)

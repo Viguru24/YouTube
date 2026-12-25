@@ -20,7 +20,151 @@ import java.util.regex.Pattern
 
 
 internal object YouTubeChannelFeedService {
+    private const val CHANNEL_ID_PREFS = "vixz_channel_id_cache"
+    private var channelIdPrefs: android.content.SharedPreferences? = null
+    private val channelIdMemoryCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val CHANNEL_ID_REGEX = Regex(""""(?:channelId|externalId)"\s*:\s*"(UC[a-zA-Z0-9_-]{22})"""")
+    private val RSS_ENTRY_REGEX = Regex("""<entry>(.*?)</entry>""", RegexOption.DOT_MATCHES_ALL)
+    private val RSS_VIDEO_ID_REGEX = Regex("""<yt:videoId>([^<]+)</yt:videoId>""")
+    private val RSS_TITLE_REGEX = Regex("""<title>([^<]+)</title>""")
+    private val RSS_PUBLISHED_REGEX = Regex("""<published>([^<]+)</published>""")
+    private val RSS_AUTHOR_REGEX = Regex("""<author>.*?<name>([^<]+)</name>""", RegexOption.DOT_MATCHES_ALL)
+    private val RSS_VIEWS_REGEX = Regex("""<media:statistics[^>]*views="(\d+)"""")
     private val inFlightChannelFetches = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.Deferred<List<VideoEntity>>>()
+
+    fun init(context: android.content.Context) {
+        try {
+            val prefs = context.applicationContext.getSharedPreferences(CHANNEL_ID_PREFS, android.content.Context.MODE_PRIVATE)
+            channelIdPrefs = prefs
+            prefs.all.forEach { (k, v) ->
+                val cid = v as? String
+                if (!cid.isNullOrBlank() && cid.startsWith("UC") && cid.length == 24) {
+                    channelIdMemoryCache[k] = cid
+                }
+            }
+        } catch (e: Exception) {
+            YouTubeSearchClient.logD("YouTubeLiveSearchService", "Channel ID cache init error: ${e.message}")
+        }
+    }
+
+    private fun getCachedChannelId(channelName: String): String? =
+        channelIdMemoryCache[channelName.trim().lowercase()]
+
+    private fun saveChannelId(channelName: String, channelId: String) {
+        if (!channelId.startsWith("UC") || channelId.length != 24) return
+        val key = channelName.trim().lowercase()
+        if (key.isEmpty()) return
+        channelIdMemoryCache[key] = channelId
+        try {
+            channelIdPrefs?.edit()?.putString(key, channelId)?.apply()
+        } catch (_: Exception) {}
+    }
+
+    private fun extractAndSaveChannelId(channelName: String, html: String) {
+        val m = CHANNEL_ID_REGEX.find(html) ?: return
+        saveChannelId(channelName, m.groupValues[1])
+    }
+
+    private fun unescapeXml(text: String): String = text
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+
+    private fun formatRelativeAge(ageSec: Long): String = when {
+        ageSec < 60L -> "Just now"
+        ageSec < 3600L -> {
+            val m = ageSec / 60L
+            if (m == 1L) "1 minute ago" else "$m minutes ago"
+        }
+        ageSec < 86400L -> {
+            val h = ageSec / 3600L
+            if (h == 1L) "1 hour ago" else "$h hours ago"
+        }
+        ageSec < 604800L -> {
+            val d = ageSec / 86400L
+            if (d == 1L) "1 day ago" else "$d days ago"
+        }
+        ageSec < 2592000L -> {
+            val w = ageSec / 604800L
+            if (w == 1L) "1 week ago" else "$w weeks ago"
+        }
+        ageSec < 31536000L -> {
+            val mo = ageSec / 2592000L
+            if (mo == 1L) "1 month ago" else "$mo months ago"
+        }
+        else -> {
+            val y = ageSec / 31536000L
+            if (y == 1L) "1 year ago" else "$y years ago"
+        }
+    }
+
+    private fun parseIsoUtcToMillis(iso: String): Long? {
+        val trimmed = iso.trim()
+        val formats = listOf("yyyy-MM-dd'T'HH:mm:ssXXX", "yyyy-MM-dd'T'HH:mm:ss'Z'")
+        for (pattern in formats) {
+            try {
+                val sdf = java.text.SimpleDateFormat(pattern, java.util.Locale.US).apply {
+                    timeZone = java.util.TimeZone.getTimeZone("UTC")
+                }
+                val date = sdf.parse(trimmed)
+                if (date != null) return date.time
+            } catch (_: Exception) {}
+        }
+        return null
+    }
+
+    private fun fetchChannelRssFeed(channelName: String, channelId: String): List<VideoEntity> {
+        val rssUrl = "https://www.youtube.com/feeds/videos.xml?channel_id=$channelId"
+        val request = Request.Builder()
+            .url(rssUrl)
+            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36")
+            .header("Accept-Language", "en-US,en;q=0.9")
+            .build()
+        val nowMs = System.currentTimeMillis()
+        val list = mutableListOf<VideoEntity>()
+        try {
+            YouTubeSearchClient.client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return emptyList()
+                val xml = response.body?.string() ?: return emptyList()
+                for (entryMatch in RSS_ENTRY_REGEX.findAll(xml)) {
+                    val block = entryMatch.groupValues[1]
+                    val vid = RSS_VIDEO_ID_REGEX.find(block)?.groupValues?.get(1)?.trim() ?: continue
+                    if (vid.length != 11) continue
+                    val rawTitle = RSS_TITLE_REGEX.find(block)?.groupValues?.get(1)?.trim() ?: continue
+                    val title = unescapeXml(rawTitle)
+                    val pubStr = RSS_PUBLISHED_REGEX.find(block)?.groupValues?.get(1)?.trim() ?: ""
+                    val pubMs = if (pubStr.isNotEmpty()) parseIsoUtcToMillis(pubStr) else null
+                    val ageSec = if (pubMs != null) ((nowMs - pubMs) / 1000L).coerceAtLeast(0L) else 2L * 86400L
+                    val relTimeText = if (pubMs != null) formatRelativeAge(ageSec) else ""
+                    val rawAuthor = RSS_AUTHOR_REGEX.find(block)?.groupValues?.get(1)?.trim() ?: channelName
+                    val author = unescapeXml(rawAuthor)
+                    val viewsLong = RSS_VIEWS_REGEX.find(block)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
+                    val viewText = if (viewsLong > 0L) YouTubeUtils.formatViewCount(viewsLong) else ""
+                    val finalChannel = if (YouTubeSearchParsers.isGenericChannelName(author)) channelName else author
+                    val entity = VideoEntity(
+                        youtubeId = vid,
+                        title = title,
+                        channelName = finalChannel,
+                        thumbnailUrl = "https://i.ytimg.com/vi/$vid/hqdefault.jpg",
+                        durationText = "",
+                        category = "Subscriptions",
+                        addedTimestamp = nowMs,
+                        viewCountText = viewText,
+                        publishedTimeText = relTimeText
+                    )
+                    if (!YouTubeUtils.isForeignLanguageContent(entity.title, entity.channelName)) {
+                        list.add(entity)
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            YouTubeSearchClient.logD("YouTubeLiveSearchService", "RSS fetch error for '$channelName' ($channelId): ${e.message}")
+        }
+        return list
+    }
 
     suspend fun resolveChannelHandle(channelName: String): String? = withContext(Dispatchers.IO) {
         val trimmed = channelName.trim()
@@ -201,17 +345,20 @@ internal object YouTubeChannelFeedService {
     suspend fun fetchSubscribedProfileFeed(
         subscribedChannels: List<String> = emptyList(),
         batchIndex: Int = 0,
-        batchSize: Int = 16,
+        batchSize: Int = 24,
         forceRefresh: Boolean = false,
-        onBatchUpdate: ((List<VideoEntity>) -> Unit)? = null
+        onBatchUpdate: ((List<VideoEntity>) -> Unit)? = null,
+        maxChannels: Int = 0
     ): List<VideoEntity> = withContext(Dispatchers.IO) {
-        val channels = if (subscribedChannels.isNotEmpty()) {
+        val rawChannels = if (subscribedChannels.isNotEmpty()) {
             subscribedChannels
         } else if (com.example.data.model.UserProfileData.subscribedChannels.isNotEmpty()) {
             com.example.data.model.UserProfileData.subscribedChannels.toList()
         } else {
             emptyList()
         }.filter { it.isNotBlank() }
+
+        val channels = if (maxChannels > 0) rawChannels.take(maxChannels) else rawChannels
 
         if (channels.isEmpty()) {
             return@withContext emptyList()
@@ -224,8 +371,8 @@ internal object YouTubeChannelFeedService {
         }
 
         val results = java.util.Collections.synchronizedList(mutableListOf<VideoEntity>())
-        // Balanced concurrency (6) keeps wave fetches fast across all subscriptions without GC thrashing
-        val channelSemaphore = Semaphore(6)
+        // Higher concurrency (12) is fast and lightweight because RSS feeds are ~15 KB XML
+        val channelSemaphore = Semaphore(12)
 
         // Fast-path: Check per-channel cache first without network call
         val uncachedChannels = mutableListOf<String>()
@@ -238,34 +385,30 @@ internal object YouTubeChannelFeedService {
             }
         }
 
-        // If all channels were in cache, return immediately (0ms instant startup)
-        if (uncachedChannels.isEmpty() && results.isNotEmpty()) {
-            val cachedConsolidated = results
+        fun consolidateResults(): List<VideoEntity> {
+            val nowMs = System.currentTimeMillis()
+            return synchronized(results) { results.toList() }
                 .filter { !YouTubeUtils.isForeignLanguageContent(it.title, it.channelName) }
                 .distinctBy { it.youtubeId }
                 .sortedWith(
-                    compareBy<VideoEntity> { com.example.util.YouTubeUtils.parsePublishedTimeToSeconds(it.publishedTimeText) }
+                    compareBy<VideoEntity> { YouTubeUtils.getEffectiveAgeSeconds(it, nowMs) }
                         .thenByDescending { it.addedTimestamp }
                 )
+        }
+
+        // If all channels were in cache, return immediately (0ms instant startup)
+        if (uncachedChannels.isEmpty() && results.isNotEmpty()) {
+            val cachedConsolidated = consolidateResults()
             YouTubeSearchClient.putCache(cacheKey, cachedConsolidated)
             return@withContext cachedConsolidated
         }
 
-        fun consolidateResults(): List<VideoEntity> =
-            synchronized(results) { results.toList() }
-                .filter { !YouTubeUtils.isForeignLanguageContent(it.title, it.channelName) }
-                .distinctBy { it.youtubeId }
-                .sortedWith(
-                    compareBy<VideoEntity> { com.example.util.YouTubeUtils.parsePublishedTimeToSeconds(it.publishedTimeText) }
-                        .thenByDescending { it.addedTimestamp }
-                )
-
         // When batchIndex <= 0, fetch ALL uncached subscribed channels in progressive parallel waves
         // so the UI fills in fast while guaranteeing no channel is locked out.
         val waves: List<List<String>> = if (batchIndex <= 0) {
-            uncachedChannels.chunked(20)
+            uncachedChannels.chunked(24)
         } else {
-            val waveSize = batchSize.coerceIn(10, 20)
+            val waveSize = batchSize.coerceIn(10, 24)
             listOf(uncachedChannels.take(waveSize))
         }
 
@@ -274,7 +417,7 @@ internal object YouTubeChannelFeedService {
                 async {
                     channelSemaphore.withPermit {
                         try {
-                            val fetched = kotlinx.coroutines.withTimeoutOrNull(6000L) {
+                            val fetched = kotlinx.coroutines.withTimeoutOrNull(8000L) {
                                 fetchChannelLatestVideos(channel, forceRefresh = forceRefresh)
                             } ?: emptyList()
                             results.addAll(fetched.take(15))
@@ -369,6 +512,21 @@ internal object YouTubeChannelFeedService {
 
     private suspend fun fetchChannelLatestVideosInternal(trimmed: String, cacheKey: String): List<VideoEntity> = withContext(Dispatchers.IO) {
 
+        // 0. Fast RSS XML path using persisted YouTube channelId (~15 KB, exact ISO-8601 timestamps)
+        val cachedCid = getCachedChannelId(trimmed)
+        if (!cachedCid.isNullOrBlank()) {
+            val rssResults = fetchChannelRssFeed(trimmed, cachedCid)
+            if (rssResults.isNotEmpty()) {
+                val nowMs = System.currentTimeMillis()
+                val sortedRss = rssResults
+                    .distinctBy { it.youtubeId }
+                    .sortedBy { YouTubeUtils.getEffectiveAgeSeconds(it, nowMs) }
+                YouTubeSearchClient.putCache(cacheKey, sortedRss)
+                YouTubeSearchClient.logD("YouTubeLiveSearchService", "[RSS Fast] Found ${sortedRss.size} uploads for '$trimmed'")
+                return@withContext sortedRss
+            }
+        }
+
         val accumulated = mutableListOf<VideoEntity>()
 
         // 1. Direct YouTube Channel /videos HTML fetch (Limit to 1-2 verified handles)
@@ -398,6 +556,7 @@ internal object YouTubeChannelFeedService {
                 YouTubeSearchClient.client.newCall(request).execute().use { response ->
                     if (response.isSuccessful) {
                         val html = response.body?.string() ?: ""
+                        extractAndSaveChannelId(trimmed, html)
 
                         // Extract and cache live channel subscriber count
                         val subMatch = Regex("""(\d+[\d\.]*[KMB]?\s+subscribers?)""", RegexOption.IGNORE_CASE).find(html)
@@ -436,6 +595,7 @@ internal object YouTubeChannelFeedService {
                     YouTubeSearchClient.client.newCall(request).execute().use { response ->
                         if (response.isSuccessful) {
                             val html = response.body?.string() ?: ""
+                            extractAndSaveChannelId(trimmed, html)
                             val subMatch = Regex("""(\d+[\d\.]*[KMB]?\s+subscribers?)""", RegexOption.IGNORE_CASE).find(html)
                             if (subMatch != null) {
                                 putChannelSubscribers(trimmed, subMatch.groupValues[1])

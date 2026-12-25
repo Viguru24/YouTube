@@ -99,6 +99,7 @@ internal class ViewModelFeedActionsDelegate(
 
                 // 0. Instant 0ms first-paint from local Room DB (prioritizing subscribed channels & recency)
                 val watched = state.watchedVideoIds.value
+                val nowMs = System.currentTimeMillis()
                 val allCached = try { state.repository.getAllVideosDirect() } catch (e: Exception) { emptyList() }
                 if (state._categoryVideos.value.isEmpty() && allCached.isNotEmpty()) {
                     val subSet = state._subscribedCreators.value.mapTo(mutableSetOf()) { it.lowercase().trim() }
@@ -108,7 +109,7 @@ internal class ViewModelFeedActionsDelegate(
                         .distinctBy { it.youtubeId }
                         .sortedWith(
                             compareByDescending<VideoEntity> { subSet.contains(it.channelName.lowercase().trim()) }
-                                .thenBy { YouTubeUtils.parsePublishedTimeToSeconds(it.publishedTimeText) }
+                                .thenBy { YouTubeUtils.getEffectiveAgeSeconds(it, nowMs) }
                         )
                         .take(60)
                     if (instantList.isNotEmpty()) {
@@ -116,24 +117,30 @@ internal class ViewModelFeedActionsDelegate(
                     }
                 }
 
-                // 1 & 2. Fetch latest uploads from subscribed channels + discovery in parallel with progressive first-wave UI update
+                // 1 & 2. Fetch latest uploads from subscribed channels + discovery in parallel with progressive wave UI updates
+                val subLimit = state._algorithmSettings.value.subscriptionLimit
                 val (profileFeed, discoveryFeed) = kotlinx.coroutines.coroutineScope {
                     val profileDeferred = async {
                         try {
                             com.example.data.remote.YouTubeLiveSearchService.fetchSubscribedProfileFeed(
                                 subscribedChannels = state._subscribedCreators.value,
                                 batchIndex = 0,
-                                batchSize = 30,
+                                batchSize = 24,
                                 forceRefresh = true,
-                                onBatchUpdate = { wave1 ->
+                                maxChannels = subLimit,
+                                onBatchUpdate = { wave ->
                                     val latestWatched = state.watchedVideoIds.value
-                                    val quickList = wave1
+                                    val waveNowMs = System.currentTimeMillis()
+                                    val quickList = wave
                                         .filter { !YouTubeUtils.isForeignLanguageContent(it.title, it.channelName) }
                                         .filter { it.youtubeId !in state._dislikedVideoIds.value && it.youtubeId !in latestWatched && it.lastWatchedTimestamp == 0L && it.lastPositionSeconds == 0 }
-                                        .distinctBy { it.youtubeId }
-                                        .sortedWith(compareBy { YouTubeUtils.parsePublishedTimeToSeconds(it.publishedTimeText) })
                                     if (quickList.isNotEmpty()) {
-                                        state._categoryVideos.value = quickList
+                                        val merged = (quickList + state._categoryVideos.value)
+                                            .filter { it.youtubeId !in latestWatched && it.youtubeId !in state._dislikedVideoIds.value }
+                                            .distinctBy { it.youtubeId }
+                                            .sortedBy { YouTubeUtils.getEffectiveAgeSeconds(it, waveNowMs) }
+                                            .take(300)
+                                        state._categoryVideos.value = merged
                                     }
                                 }
                             )
@@ -168,9 +175,6 @@ internal class ViewModelFeedActionsDelegate(
                     state._categoryVideos.value = ranked
                     ranked.forEach { v -> state.repository.saveVideo(v) }
                 }
-
-                // Continuously top up the background buffer
-                onReplenishBuffer()
             } catch (e: Exception) {
                 android.util.Log.e("YouTubeViewModel", "Feed refresh error: ${e.message}")
             }

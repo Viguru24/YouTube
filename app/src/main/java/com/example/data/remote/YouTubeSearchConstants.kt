@@ -61,7 +61,7 @@ internal object YouTubeSearchClient {
     internal data class CacheEntry(val data: List<VideoEntity>, val timestamp: Long)
     internal val memoryCache = java.util.concurrent.ConcurrentHashMap<String, CacheEntry>()
     internal const val CACHE_TTL_MS = 10 * 60 * 1000L // 10 minutes
-    private const val MAX_CACHE_ENTRIES = 60
+    private const val MAX_CACHE_ENTRIES = 300
 
     fun getCached(key: String, forceRefresh: Boolean = false): List<VideoEntity>? {
         if (forceRefresh) return null

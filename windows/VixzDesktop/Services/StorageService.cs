@@ -50,7 +50,7 @@ namespace VixzDesktop.Services
         };
         public string? VpsServerUrl { get; set; } = null;
         public string? VpsApiKey { get; set; } = null;
-        public bool IsVpsSyncEnabled { get; set; } = true;
+        public bool IsVpsSyncEnabled { get; set; } = false;
         public DateTime? LastVpsSyncTime { get; set; } = null;
         public Dictionary<string, List<string>> SubscriptionFolders { get; set; } = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase)
         {

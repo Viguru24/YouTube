@@ -104,8 +104,9 @@ internal class ViewModelFeedInitDelegate(
                 val profileBatch = com.example.data.remote.YouTubeLiveSearchService.fetchSubscribedProfileFeed(
                     subscribedChannels = state._subscribedCreators.value,
                     batchIndex = 0,
-                    batchSize = 30,
+                    batchSize = 24,
                     forceRefresh = forceRefresh,
+                    maxChannels = state._algorithmSettings.value.subscriptionLimit,
                     onBatchUpdate = { waveVideos ->
                         val disliked = state._dislikedVideoIds.value
                         val watched = state.watchedVideoIds.value
@@ -120,7 +121,7 @@ internal class ViewModelFeedInitDelegate(
                                 .filter { it.youtubeId !in watched && it.youtubeId !in disliked }
                                 .distinctBy { it.youtubeId }
                                 .sortedBy { YouTubeUtils.getEffectiveAgeSeconds(it, nowMs) }
-                                .take(200)
+                                .take(300)
                             state.scope.launch(kotlinx.coroutines.Dispatchers.IO) {
                                 try {
                                     state.repository.saveVideos(freshWave)
@@ -154,7 +155,7 @@ internal class ViewModelFeedInitDelegate(
                         .filter { it.youtubeId !in latestWatched && it.youtubeId !in disliked }
                         .distinctBy { it.youtubeId }
                         .sortedBy { YouTubeUtils.getEffectiveAgeSeconds(it, nowMs) }
-                        .take(200)
+                        .take(300)
                     state.repository.saveVideos(fresh)
                 }
             } catch (e: Exception) {
@@ -223,7 +224,7 @@ internal class ViewModelFeedInitDelegate(
                         val ch = video.channelName.lowercase().trim()
                         hasSubscriptions && subscribedSet.any { sub -> ch.contains(sub) || sub.contains(ch) }
                     }.thenBy { YouTubeUtils.getEffectiveAgeSeconds(it, nowMs) }
-                ).take(150)
+                ).take(300)
                 if (valid.isNotEmpty()) {
                     state._categoryVideos.value = valid
                     valid.firstOrNull()?.let { top ->
@@ -241,8 +242,8 @@ internal class ViewModelFeedInitDelegate(
                 }
             }
             onCheckExpiredDownloads()
-            // Always fetch fresh videos right after instant 0ms cache paint so the feed never stays stale for days
-            replenishFeedBufferAsync(forceRefresh = true)
+            // Live refresh is executed once by block 4 (selectedCategory.collectLatest) on startup
+            // to avoid duplicate parallel 116-channel fetches racing to overwrite _categoryVideos.
         }
 
         // 2. Continuous background updater: refreshes feed when buffer is low OR cache is older than 10 minutes
@@ -355,13 +356,14 @@ internal class ViewModelFeedInitDelegate(
                         }
                     }
                     val watched = state.watchedVideoIds.value
+                    val cacheNowMs = System.currentTimeMillis()
                     val validCached = cached.filter {
                         it.youtubeId !in state._dislikedVideoIds.value &&
                         it.youtubeId !in watched &&
                         it.lastWatchedTimestamp == 0L &&
                         it.lastPositionSeconds == 0 &&
                         !YouTubeUtils.isForeignLanguageContent(it.title, it.channelName)
-                    }.sortedWith(compareBy { YouTubeUtils.parsePublishedTimeToSeconds(it.publishedTimeText) })
+                    }.sortedWith(compareBy { YouTubeUtils.getEffectiveAgeSeconds(it, cacheNowMs) })
                     val isHomeFeed = category == "All" || category.contains("Latest", ignoreCase = true)
                     if (!isHomeFeed || validCached.isNotEmpty()) {
                         state._categoryVideos.value = validCached
@@ -374,16 +376,19 @@ internal class ViewModelFeedInitDelegate(
 
                     // Step B: Parallel Live Network Sync with Progressive First-Wave Emission
                     val fetched = if (category == "All" || category.contains("Latest", ignoreCase = true)) {
+                        val subLimit = state._algorithmSettings.value.subscriptionLimit
                         kotlinx.coroutines.coroutineScope {
                             val profileDeferred = state.scope.async {
                                 try {
                                     com.example.data.remote.YouTubeLiveSearchService.fetchSubscribedProfileFeed(
                                         subscribedChannels = state._subscribedCreators.value,
                                         batchIndex = 0,
-                                        batchSize = 30,
+                                        batchSize = 24,
                                         forceRefresh = true,
+                                        maxChannels = subLimit,
                                         onBatchUpdate = { wave1 ->
                                             val latestWatched = state.watchedVideoIds.value
+                                            val waveNowMs = System.currentTimeMillis()
                                             val quickFiltered = wave1
                                                 .filter { !YouTubeUtils.isForeignLanguageContent(it.title, it.channelName) }
                                                 .filter { it.youtubeId !in state._dislikedVideoIds.value && it.youtubeId !in latestWatched && it.lastWatchedTimestamp == 0L && it.lastPositionSeconds == 0 }
@@ -391,7 +396,8 @@ internal class ViewModelFeedInitDelegate(
                                                 val merged = (quickFiltered + state._categoryVideos.value)
                                                     .filter { it.youtubeId !in latestWatched }
                                                     .distinctBy { it.youtubeId }
-                                                    .sortedWith(compareBy { YouTubeUtils.parsePublishedTimeToSeconds(it.publishedTimeText) })
+                                                    .sortedWith(compareBy { YouTubeUtils.getEffectiveAgeSeconds(it, waveNowMs) })
+                                                    .take(300)
                                                 state._categoryVideos.value = merged
                                             }
                                         }
@@ -403,6 +409,7 @@ internal class ViewModelFeedInitDelegate(
                                 try {
                                     val disc = com.example.data.remote.YouTubeLiveSearchService.fetchIntelligentDiscoveryVideos(state._subscribedCreators.value, forceRefresh = true)
                                     val latestWatched = state.watchedVideoIds.value
+                                    val discNowMs = System.currentTimeMillis()
                                     val quickDisc = disc
                                         .filter { !YouTubeUtils.isForeignLanguageContent(it.title, it.channelName) }
                                         .filter { it.youtubeId !in state._dislikedVideoIds.value && it.youtubeId !in latestWatched && it.lastWatchedTimestamp == 0L && it.lastPositionSeconds == 0 }
@@ -410,7 +417,8 @@ internal class ViewModelFeedInitDelegate(
                                         val merged = (state._categoryVideos.value + quickDisc)
                                             .filter { it.youtubeId !in latestWatched }
                                             .distinctBy { it.youtubeId }
-                                            .sortedWith(compareBy { YouTubeUtils.parsePublishedTimeToSeconds(it.publishedTimeText) })
+                                            .sortedWith(compareBy { YouTubeUtils.getEffectiveAgeSeconds(it, discNowMs) })
+                                            .take(300)
                                         state._categoryVideos.value = merged
                                     }
                                     disc
@@ -422,11 +430,13 @@ internal class ViewModelFeedInitDelegate(
                     } else {
                         com.example.data.remote.YouTubeLiveSearchService.fetchCategoryFeed(category, forceRefresh = true)
                     }
+                    lastLiveFeedRefreshMs = System.currentTimeMillis()
                     val latestWatched = state.watchedVideoIds.value
+                    val finalNowMs = System.currentTimeMillis()
                     val filtered = fetched
                         .filter { !YouTubeUtils.isForeignLanguageContent(it.title, it.channelName) }
                         .filter { it.youtubeId !in state._dislikedVideoIds.value && it.youtubeId !in latestWatched && it.lastWatchedTimestamp == 0L && it.lastPositionSeconds == 0 }
-                        .sortedWith(compareBy { YouTubeUtils.parsePublishedTimeToSeconds(it.publishedTimeText) })
+                        .sortedWith(compareBy { YouTubeUtils.getEffectiveAgeSeconds(it, finalNowMs) })
 
                     if (filtered.isNotEmpty()) {
                         state._categoryVideos.value = filtered

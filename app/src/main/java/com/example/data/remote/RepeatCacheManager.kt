@@ -5,6 +5,8 @@ import android.net.Uri
 import android.util.Log
 import com.example.util.CookieHelper
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import okhttp3.Request
 import java.io.File
@@ -212,6 +214,10 @@ object RepeatCacheManager {
                         val buffer = ByteArray(64 * 1024)
                         var read: Int
                         while (input.read(buffer).also { read = it } != -1) {
+                            if (!currentCoroutineContext().isActive) {
+                                try { tmpFile.delete() } catch (_: Exception) {}
+                                return@withContext null
+                            }
                             output.write(buffer, 0, read)
                         }
                         output.flush()
