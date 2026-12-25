@@ -1,0 +1,151 @@
+name: Build Android APK & Publish OTA
+
+on:
+  workflow_dispatch:
+    inputs:
+      version_code:
+        description: 'Optional versionCode override (leave blank to auto-increment by +1)'
+        required: false
+        type: string
+        default: ''
+      release_notes:
+        description: 'OTA release notes shown in the app update dialog'
+        required: false
+        type: string
+        default: 'Bug fixes and improvements.'
+      publish_ota:
+        description: 'Upload APK to Sovereign VPS OTA server (api.cosmowhisper.com)'
+        required: false
+        type: boolean
+        default: true
+      save_artifact:
+        description: 'Save built APK as a downloadable GitHub Actions artifact'
+        required: false
+        type: boolean
+        default: true
+
+jobs:
+  build-and-ota:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate OTA secrets
+        if: ${{ inputs.publish_ota }}
+        env:
+          OTA_ADMIN_KEY: ${{ secrets.OTA_ADMIN_KEY }}
+          ANDROID_DEBUG_KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_B64 }}
+        run: |
+          if [ -z "$OTA_ADMIN_KEY" ]; then
+            echo "::error::Missing secret OTA_ADMIN_KEY. Add it in Repo Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+          if [ -z "$ANDROID_DEBUG_KEYSTORE_B64" ]; then
+            echo "::error::Missing secret ANDROID_DEBUG_KEYSTORE_B64. Without the same signing keystore as the installed app, Android will reject the OTA update with a signature mismatch."
+            exit 1
+          fi
+
+      - name: Set up JDK 21 (matches gradle-daemon-jvm.properties)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Restore debug signing keystore
+        env:
+          ANDROID_DEBUG_KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$ANDROID_DEBUG_KEYSTORE_B64" ]; then
+            echo "$ANDROID_DEBUG_KEYSTORE_B64" | base64 -d > debug.keystore
+            echo "Restored debug.keystore for consistent OTA signature."
+          else
+            echo "::warning::ANDROID_DEBUG_KEYSTORE_B64 not set; building with runner-generated debug keystore (not compatible with OTA upgrades over locally built APKs)."
+          fi
+
+      - name: Determine & apply versionCode / versionName
+        id: version
+        env:
+          INPUT_VERSION_CODE: ${{ inputs.version_code }}
+        run: |
+          GRADLE_FILE="app/build.gradle.kts"
+          OLD_CODE=$(grep -oP 'versionCode\s*=\s*\K\d+' "$GRADLE_FILE" | head -n 1)
+          VER_NAME=$(grep -oP 'versionName\s*=\s*"\K[^"]+' "$GRADLE_FILE" | head -n 1)
+
+          if [ -n "$INPUT_VERSION_CODE" ]; then
+            NEW_CODE="$INPUT_VERSION_CODE"
+          else
+            NEW_CODE=$((OLD_CODE + 1))
+          fi
+
+          sed -i -E "s/(versionCode\s*=\s*)[0-9]+/\1${NEW_CODE}/" "$GRADLE_FILE"
+          echo "version_code=${NEW_CODE}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${VER_NAME}" >> "$GITHUB_OUTPUT"
+          echo "Building v${VER_NAME} (versionCode: ${OLD_CODE} -> ${NEW_CODE})"
+
+      - name: Build Debug APK
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Locate built APK
+        id: apk
+        run: |
+          APK_PATH=$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' -type f | head -n 1)
+          if [ -z "$APK_PATH" ] || [ ! -f "$APK_PATH" ]; then
+            echo "::error::Built APK not found under app/build/outputs/apk/debug/"
+            exit 1
+          fi
+          echo "path=${APK_PATH}" >> "$GITHUB_OUTPUT"
+          echo "filename=$(basename "$APK_PATH")" >> "$GITHUB_OUTPUT"
+          ls -lh "$APK_PATH"
+
+      - name: Upload APK as GitHub Actions artifact
+        if: ${{ inputs.save_artifact }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: Vixz-YouTube-Player-v${{ steps.version.outputs.version_name }}-b${{ steps.version.outputs.version_code }}
+          path: ${{ steps.apk.outputs.path }}
+          retention-days: 14
+
+      - name: Publish APK to Sovereign VPS OTA server
+        if: ${{ inputs.publish_ota }}
+        env:
+          OTA_ADMIN_KEY: ${{ secrets.OTA_ADMIN_KEY }}
+          APK_PATH: ${{ steps.apk.outputs.path }}
+          VERSION_CODE: ${{ steps.version.outputs.version_code }}
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          RELEASE_NOTES: ${{ inputs.release_notes }}
+        run: |
+          echo "Uploading ${APK_PATH} (v${VERSION_NAME}, build ${VERSION_CODE}) to OTA server..."
+          RESPONSE=$(curl -sS -w "\n%{http_code}" -X POST \
+            -H "x-admin-key: ${OTA_ADMIN_KEY}" \
+            -F "apk=@${APK_PATH}" \
+            -F "appId=youtube" \
+            -F "versionCode=${VERSION_CODE}" \
+            -F "versionName=${VERSION_NAME}" \
+            -F "releaseNotes=${RELEASE_NOTES}" \
+            "https://api.cosmowhisper.com/updates/youtube/upload")
+
+          HTTP_CODE=$(echo "$RESPONSE" | tail -n 1)
+          BODY=$(echo "$RESPONSE" | sed '$d')
+          echo "Server HTTP ${HTTP_CODE}: ${BODY}"
+
+          if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
+            echo "::error::OTA upload failed with HTTP ${HTTP_CODE}"
+            exit 1
+          fi
+          echo "$BODY" | grep -q '"success"[[:space:]]*:[[:space:]]*true' || {
+            echo "::error::OTA server did not return success:true"
+            exit 1
+          }
+          echo "OTA publish succeeded!"
+
+      - name: Cleanup restored keystore
+        if: always()
+        run: rm -f debug.keystore
