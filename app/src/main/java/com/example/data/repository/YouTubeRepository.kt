@@ -210,6 +210,10 @@ class YouTubeRepository(
         }
     }
 
+    suspend fun clearAllFavorites() {
+        videoDao.clearAllFavorites()
+    }
+
     suspend fun toggleWatchLater(video: VideoEntity) {
         val existing = videoDao.getVideoById(video.youtubeId)
         val target = if (existing != null) !existing.isWatchLater else !video.isWatchLater

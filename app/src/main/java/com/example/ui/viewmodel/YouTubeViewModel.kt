@@ -176,6 +176,7 @@ class YouTubeViewModel(application: Application) : AndroidViewModel(application)
 
     fun toggleFavorite(video: VideoEntity) = videoActions.toggleFavorite(video)
     fun toggleFavorite(youtubeId: String, currentFavorite: Boolean) = videoActions.toggleFavorite(youtubeId, currentFavorite)
+    fun clearAllFavorites() = videoActions.clearAllFavorites()
     fun toggleWatchLater(video: VideoEntity) = videoActions.toggleWatchLater(video)
     fun toggleWatchLater(youtubeId: String, currentWatchLater: Boolean) = videoActions.toggleWatchLater(youtubeId, currentWatchLater)
     fun addVideoFromUrl(

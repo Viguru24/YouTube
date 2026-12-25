@@ -56,6 +56,7 @@ fun LibraryScreen(
     onOpenHistory: () -> Unit = {},
     onOpenOtaUpdates: () -> Unit = {},
     onMuteChannel: (String) -> Unit = {},
+    onClearAllFavorites: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var selectedTab by remember { mutableIntStateOf(0) } // 0: Subjects, 1: Downloads, 2: Favorites, 3: Watch Later, 4: History
@@ -235,7 +236,9 @@ fun LibraryScreen(
                     onFavoriteToggle = onFavoriteToggle,
                     onWatchLaterToggle = onWatchLaterToggle,
                     onDeleteVideo = onDeleteVideo,
-                    onMuteChannel = onMuteChannel
+                    onMuteChannel = onMuteChannel,
+                    clearAllLabel = "Remove All Favorites",
+                    onClearAll = onClearAllFavorites
                 )
                 3 -> VideoListTabContent(
                     title = "Watch Later List",
@@ -862,8 +865,13 @@ private fun VideoListTabContent(
     onFavoriteToggle: (VideoEntity) -> Unit,
     onWatchLaterToggle: (VideoEntity) -> Unit,
     onDeleteVideo: (VideoEntity) -> Unit,
-    onMuteChannel: (String) -> Unit = {}
+    onMuteChannel: (String) -> Unit = {},
+    clearAllLabel: String? = null,
+    onClearAll: (() -> Unit)? = null
 ) {
+    val context = LocalContext.current
+    var showClearAllDialog by remember { mutableStateOf(false) }
+
     if (videos.isEmpty()) {
         Box(
             modifier = Modifier
@@ -897,6 +905,39 @@ private fun VideoListTabContent(
             contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 80.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            if (clearAllLabel != null && onClearAll != null) {
+                item(key = "clear_all_header") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "$title (${videos.size})",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        OutlinedButton(
+                            onClick = { showClearAllDialog = true },
+                            shape = RoundedCornerShape(10.dp),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFFF5252).copy(alpha = 0.6f)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFFF5252)),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.DeleteSweep,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(clearAllLabel, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
             items(videos, key = { it.youtubeId }) { video ->
                 VideoCard(
                     video = video,
@@ -908,5 +949,39 @@ private fun VideoListTabContent(
                 )
             }
         }
+    }
+
+    if (showClearAllDialog && onClearAll != null) {
+        AlertDialog(
+            onDismissRequest = { showClearAllDialog = false },
+            containerColor = Color(0xFF1A1625),
+            title = {
+                Text("Remove all ${videos.size} favorites?", color = Color.White, fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Text(
+                    "This removes the favorite star from all ${videos.size} videos in your Favorites list. Downloaded files and subscriptions will not be affected.",
+                    color = Color(0xFFD4CFE0),
+                    fontSize = 13.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onClearAll()
+                        showClearAllDialog = false
+                        android.widget.Toast.makeText(context, "All favorites removed", android.widget.Toast.LENGTH_SHORT).show()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD32F2F))
+                ) {
+                    Text("Remove All", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearAllDialog = false }) {
+                    Text("Cancel", color = Color(0xFFB5AFC5))
+                }
+            }
+        )
     }
 }

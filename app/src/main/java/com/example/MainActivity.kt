@@ -731,6 +731,7 @@ fun MainAppContent(
                             googleAccount = googleAccount,
                             onVideoClick = { v -> viewModel.playVideo(v) },
                             onFavoriteToggle = { v -> viewModel.toggleFavorite(v.youtubeId, v.isFavorite) },
+                            onClearAllFavorites = { viewModel.clearAllFavorites() },
                             onWatchLaterToggle = { v -> viewModel.toggleWatchLater(v.youtubeId, v.isWatchLater) },
                             onDeleteVideo = { v -> viewModel.deleteVideo(v) },
                             onOpenAddCategoryDialog = { showAddCategoryDialog = true },

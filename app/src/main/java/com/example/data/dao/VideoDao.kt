@@ -90,6 +90,9 @@ interface VideoDao {
     @Query("UPDATE videos SET lastWatchedTimestamp = 0, lastPositionSeconds = 0")
     suspend fun clearWatchHistory()
 
+    @Query("UPDATE videos SET isFavorite = 0 WHERE isFavorite = 1")
+    suspend fun clearAllFavorites()
+
     @Query("DELETE FROM videos WHERE LOWER(TRIM(channelName)) = LOWER(TRIM(:channelName))")
     suspend fun deleteVideosByChannel(channelName: String)
 }

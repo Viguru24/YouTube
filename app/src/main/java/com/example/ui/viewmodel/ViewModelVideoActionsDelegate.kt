@@ -137,6 +137,23 @@ internal class ViewModelVideoActionsDelegate(
         }
     }
 
+    fun clearAllFavorites() {
+        state._categoryVideos.value = state._categoryVideos.value.map { if (it.isFavorite) it.copy(isFavorite = false) else it }
+        state._liveSearchResults.value = state._liveSearchResults.value.map { if (it.isFavorite) it.copy(isFavorite = false) else it }
+        state._activeVideo.value?.let { active ->
+            if (active.isFavorite) {
+                state._activeVideo.value = active.copy(isFavorite = false)
+            }
+        }
+        state.scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            try {
+                state.repository.clearAllFavorites()
+            } catch (e: Exception) {
+                android.util.Log.e("YouTubeViewModel", "clearAllFavorites error: ${e.message}")
+            }
+        }
+    }
+
     fun toggleWatchLater(video: VideoEntity) {
         val target = !video.isWatchLater
         state._categoryVideos.value = state._categoryVideos.value.map {
