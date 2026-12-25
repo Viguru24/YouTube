@@ -321,6 +321,130 @@ internal fun SettingsPrivacyAndSyncCards(
                     }
                 }
 
+                // 8b. Repeat Auto-Cache & Expiration Card
+                var repeatAutoCacheEnabled by remember {
+                    mutableStateOf(com.example.data.remote.RepeatCacheManager.isAutoCacheEnabled(context))
+                }
+                var repeatTtlHours by remember {
+                    mutableStateOf(com.example.data.remote.RepeatCacheManager.getTtlHours(context))
+                }
+                var repeatCacheStats by remember {
+                    mutableStateOf(com.example.data.remote.RepeatCacheManager.getCacheStats(context))
+                }
+
+                Card(
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = Color(0xFF14131E).copy(alpha = 0.85f)
+                    ),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF2C283E)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = Color(0xFF00BFA5).copy(alpha = 0.15f),
+                                    modifier = Modifier.size(34.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            Icons.Filled.Repeat,
+                                            contentDescription = null,
+                                            tint = Color(0xFF00BFA5),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                                Column {
+                                    Text(
+                                        text = "Repeat Auto-Cache",
+                                        style = MaterialTheme.typography.titleSmall.copy(
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color.White
+                                        )
+                                    )
+                                    Text(
+                                        text = "${repeatCacheStats.fileCount} cached • ${com.example.data.remote.RepeatCacheManager.formatBytes(repeatCacheStats.totalBytes)}",
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            color = Color(0xFFA09BAF),
+                                            fontSize = 11.sp
+                                        )
+                                    )
+                                }
+                            }
+                            Switch(
+                                checked = repeatAutoCacheEnabled,
+                                onCheckedChange = {
+                                    repeatAutoCacheEnabled = it
+                                    com.example.data.remote.RepeatCacheManager.setAutoCacheEnabled(context, it)
+                                },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = Color(0xFF00BFA5),
+                                    uncheckedThumbColor = Color.White,
+                                    uncheckedTrackColor = Color(0xFF555566)
+                                )
+                            )
+                        }
+
+                        Text(
+                            text = "When Repeat is ON, videos cache once so looping uses zero data. Separate from permanent Downloads. Auto-delete cached repeats after:",
+                            fontSize = 10.5.sp,
+                            color = Color.White.copy(alpha = 0.6f)
+                        )
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                        ) {
+                            com.example.data.remote.RepeatCacheManager.TTL_OPTIONS.forEach { (hours, label) ->
+                                FilterChip(
+                                    selected = repeatTtlHours == hours,
+                                    onClick = {
+                                        repeatTtlHours = hours
+                                        com.example.data.remote.RepeatCacheManager.setTtlHours(context, hours)
+                                        repeatCacheStats = com.example.data.remote.RepeatCacheManager.getCacheStats(context)
+                                    },
+                                    label = { Text(label, fontSize = 11.sp) }
+                                )
+                            }
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                val removed = com.example.data.remote.RepeatCacheManager.clearAll(context)
+                                repeatCacheStats = com.example.data.remote.RepeatCacheManager.getCacheStats(context)
+                                android.widget.Toast.makeText(
+                                    context,
+                                    "Cleared $removed cached repeat video(s)",
+                                    android.widget.Toast.LENGTH_SHORT
+                                ).show()
+                            },
+                            modifier = Modifier.fillMaxWidth().height(36.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF00BFA5).copy(alpha = 0.5f)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White)
+                        ) {
+                            Icon(Icons.Filled.CleaningServices, contentDescription = null, modifier = Modifier.size(15.dp), tint = Color(0xFF00BFA5))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Clear Repeat Cache Now", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+
                 // 9. Reset App & Wipe All Local Data Card
                 var showResetConfirmDialog by remember { mutableStateOf(false) }
 
@@ -407,10 +531,11 @@ internal fun SettingsPrivacyAndSyncCards(
                                         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
                                         am.clearApplicationUserData()
                                     } catch (_: Exception) {
-                                        val prefsNames = listOf("creator_prefs", "algo_prefs", "topic_prefs", "vixz_vps_sync", "vixz_player_prefs")
+                                        val prefsNames = listOf("creator_prefs", "algo_prefs", "topic_prefs", "vixz_vps_sync", "vixz_player_prefs", "vixz_repeat_cache_prefs")
                                         prefsNames.forEach { name ->
                                             context.getSharedPreferences(name, Context.MODE_PRIVATE).edit().clear().commit()
                                         }
+                                        com.example.data.remote.RepeatCacheManager.clearAll(context)
                                         context.deleteDatabase("youtube_player_db")
                                         try { context.cacheDir.deleteRecursively() } catch (_: Exception) {}
                                     }

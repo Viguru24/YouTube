@@ -247,6 +247,23 @@ internal fun BoxScope.PlayerOverlaysContainer(
                 val msg = if (next) "▶️ Autoplay is ON" else "⏸️ Autoplay is OFF"
                 Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
             },
+            isRepeatEnabled = state.isRepeatEnabled,
+            onToggleRepeat = {
+                val next = !state.isRepeatEnabled
+                state.isRepeatEnabled = next
+                playerPrefs.edit().putBoolean("repeat_enabled", next).apply()
+                exoPlayer.repeatMode = if (next) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+                val msg = if (next) {
+                    if (!state.isPlayingLocalOffline && com.example.data.remote.RepeatCacheManager.isAutoCacheEnabled(context)) {
+                        "🔂 Repeat ON — caching locally to save data"
+                    } else {
+                        "🔂 Repeat Video ON"
+                    }
+                } else {
+                    "Repeat Video OFF"
+                }
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            },
             isSleepTimerActive = state.isSleepTimerActive,
             wasPausedBySleepTimer = state.wasPausedBySleepTimer,
             onSleepTimerClick = {

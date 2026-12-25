@@ -268,6 +268,18 @@ internal fun PlayerStreamEffects(
             return@LaunchedEffect
         }
 
+        // 1b. Check if video is cached in temporary repeat cache (and not expired)
+        val repeatCachedUri = com.example.data.remote.RepeatCacheManager.getCachedUriString(context, videoId)
+        if (!repeatCachedUri.isNullOrBlank()) {
+            state.isPlayingLocalOffline = true
+            state.streamUrl = repeatCachedUri
+            state.availableQualities = listOf("Repeat Cache")
+            state.selectedQuality = "Repeat Cache"
+            state.isLoading = false
+            state.addLog("🔂 Playing from local Repeat Cache (0 data used)")
+            return@LaunchedEffect
+        }
+
         // 2. Otherwise extract online stream & all available resolutions
         state.addLog("Extracting direct stream URL & available qualities for videoId: $videoId")
         val result = kotlinx.coroutines.withTimeoutOrNull(10000L) {
@@ -316,6 +328,32 @@ internal fun PlayerStreamEffects(
                 state.selectedQuality = "Offline Ready"
                 state.addLog("⚡ Seamless switch to downloaded offline file at ${currentPos / 1000}s")
             }
+        }
+    }
+
+    // Auto-cache video into temporary .repeat_cache when Repeat is enabled
+    LaunchedEffect(videoId, state.isRepeatEnabled, state.streamUrl) {
+        val activeUrl = state.streamUrl ?: return@LaunchedEffect
+        if (!state.isRepeatEnabled || state.isPlayingLocalOffline || state.useWebPlayerFallback) return@LaunchedEffect
+        val isLocal = activeUrl.startsWith("file://") || activeUrl.startsWith("content://") || activeUrl.startsWith("/")
+        if (isLocal || exoPlayer.isCurrentMediaItemLive) return@LaunchedEffect
+        if (!com.example.data.remote.RepeatCacheManager.isAutoCacheEnabled(context)) return@LaunchedEffect
+
+        val cachedUri = com.example.data.remote.RepeatCacheManager.cacheVideoForRepeat(
+            context = context,
+            youtubeId = videoId,
+            activeStreamUrl = activeUrl,
+            streamResult = state.streamResult
+        )
+        if (!cachedUri.isNullOrBlank() && state.isRepeatEnabled && !state.isPlayingLocalOffline) {
+            val currentPos = try { exoPlayer.currentPosition } catch (_: Exception) { state.currentPosMs }
+            state.savedPositionMs = currentPos
+            state.isPlayingLocalOffline = true
+            state.streamUrl = cachedUri
+            state.availableQualities = listOf("Repeat Cache")
+            state.selectedQuality = "Repeat Cache"
+            state.addLog("🔂 Repeat video cached locally at ${currentPos / 1000}s (subsequent loops use 0 data)")
+            Toast.makeText(context, "🔂 Cached locally for data-free looping", Toast.LENGTH_SHORT).show()
         }
     }
 

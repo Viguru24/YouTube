@@ -217,6 +217,9 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         exitedPipTimestampMs = 0L
         viewModel.triggerVpsSync()
+        try {
+            com.example.data.remote.RepeatCacheManager.pruneExpired(this)
+        } catch (_: Exception) {}
     }
 
     override fun onNewIntent(intent: android.content.Intent) {
