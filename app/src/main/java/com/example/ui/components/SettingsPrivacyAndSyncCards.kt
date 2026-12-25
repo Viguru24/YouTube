@@ -531,7 +531,7 @@ internal fun SettingsPrivacyAndSyncCards(
                                         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
                                         am.clearApplicationUserData()
                                     } catch (_: Exception) {
-                                        val prefsNames = listOf("creator_prefs", "algo_prefs", "topic_prefs", "vixz_vps_sync", "vixz_player_prefs", "vixz_repeat_cache_prefs")
+                                        val prefsNames = listOf("creator_prefs", "algo_prefs", "topic_prefs", "vixz_vps_sync", "vixz_player_prefs", "vixz_repeat_cache_prefs", "vixz_download_playlists")
                                         prefsNames.forEach { name ->
                                             context.getSharedPreferences(name, Context.MODE_PRIVATE).edit().clear().commit()
                                         }

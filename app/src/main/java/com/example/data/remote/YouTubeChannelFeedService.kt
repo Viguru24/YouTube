@@ -27,6 +27,7 @@ internal object YouTubeChannelFeedService {
     private val RSS_ENTRY_REGEX = Regex("""<entry>(.*?)</entry>""", RegexOption.DOT_MATCHES_ALL)
     private val RSS_VIDEO_ID_REGEX = Regex("""<yt:videoId>([^<]+)</yt:videoId>""")
     private val RSS_TITLE_REGEX = Regex("""<title>([^<]+)</title>""")
+    private val RSS_LINK_REGEX = Regex("""<link[^>]+href="([^"]+)"""")
     private val RSS_PUBLISHED_REGEX = Regex("""<published>([^<]+)</published>""")
     private val RSS_AUTHOR_REGEX = Regex("""<author>.*?<name>([^<]+)</name>""", RegexOption.DOT_MATCHES_ALL)
     private val RSS_VIEWS_REGEX = Regex("""<media:statistics[^>]*views="(\d+)"""")
@@ -135,6 +136,10 @@ internal object YouTubeChannelFeedService {
                     if (vid.length != 11) continue
                     val rawTitle = RSS_TITLE_REGEX.find(block)?.groupValues?.get(1)?.trim() ?: continue
                     val title = unescapeXml(rawTitle)
+                    val href = RSS_LINK_REGEX.find(block)?.groupValues?.get(1)?.trim().orEmpty()
+                    val isShort = href.contains("/shorts/", ignoreCase = true) ||
+                        title.contains("#shorts", ignoreCase = true) ||
+                        title.contains("#short", ignoreCase = true)
                     val pubStr = RSS_PUBLISHED_REGEX.find(block)?.groupValues?.get(1)?.trim() ?: ""
                     val pubMs = if (pubStr.isNotEmpty()) parseIsoUtcToMillis(pubStr) else null
                     val ageSec = if (pubMs != null) ((nowMs - pubMs) / 1000L).coerceAtLeast(0L) else 2L * 86400L
@@ -149,8 +154,8 @@ internal object YouTubeChannelFeedService {
                         title = title,
                         channelName = finalChannel,
                         thumbnailUrl = "https://i.ytimg.com/vi/$vid/hqdefault.jpg",
-                        durationText = "",
-                        category = "Subscriptions",
+                        durationText = if (isShort) "0:45" else "",
+                        category = if (isShort) "Shorts" else "Subscriptions",
                         addedTimestamp = nowMs,
                         viewCountText = viewText,
                         publishedTimeText = relTimeText
@@ -388,7 +393,7 @@ internal object YouTubeChannelFeedService {
         fun consolidateResults(): List<VideoEntity> {
             val nowMs = System.currentTimeMillis()
             return synchronized(results) { results.toList() }
-                .filter { !YouTubeUtils.isForeignLanguageContent(it.title, it.channelName) }
+                .filter { !YouTubeUtils.isForeignLanguageContent(it.title, it.channelName) && !YouTubeUtils.isShortVideo(it) }
                 .distinctBy { it.youtubeId }
                 .sortedWith(
                     compareBy<VideoEntity> { YouTubeUtils.getEffectiveAgeSeconds(it, nowMs) }

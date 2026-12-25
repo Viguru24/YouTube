@@ -275,6 +275,21 @@ private fun DownloadedVideosTabContent(
 ) {
     val context = LocalContext.current
     val totalMb = videos.sumOf { it.downloadSizeMb.toDouble() }
+    var playlists by remember { mutableStateOf(com.example.data.remote.DownloadsPlaylistStore.loadPlaylists(context)) }
+    var selectedPlaylistId by remember { mutableStateOf<String?>(null) }
+    var activePlayerVideoId by remember { mutableStateOf<String?>(null) }
+    var showCreatePlaylistDialog by remember { mutableStateOf(false) }
+    var newPlaylistName by remember { mutableStateOf("") }
+    var assigningVideo by remember { mutableStateOf<VideoEntity?>(null) }
+
+    val selectedPlaylist = remember(playlists, selectedPlaylistId) {
+        playlists.firstOrNull { it.id == selectedPlaylistId }
+    }
+    val displayedVideos = remember(videos, selectedPlaylist) {
+        if (selectedPlaylist == null) videos
+        else videos.filter { it.youtubeId in selectedPlaylist.videoIds }
+    }
+    val activePlaylistLabel = selectedPlaylist?.name ?: "All Downloads"
 
     var activeDownloadLocation by remember {
         mutableStateOf(com.example.data.remote.VideoDownloadManager.getActiveLocation(context))
@@ -327,7 +342,70 @@ private fun DownloadedVideosTabContent(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Retention & Storage Header Card
+        // 1. Custom Playlists Filter Pill Bar (right at the top!)
+        item(key = "dl_playlists_bar") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FilterChip(
+                    selected = selectedPlaylistId == null,
+                    onClick = { selectedPlaylistId = null },
+                    leadingIcon = { Icon(Icons.Filled.QueueMusic, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                    label = { Text("All (${videos.size})", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold) }
+                )
+                playlists.forEach { pl ->
+                    val plCount = videos.count { it.youtubeId in pl.videoIds }
+                    val isSelected = selectedPlaylistId == pl.id
+                    FilterChip(
+                        selected = isSelected,
+                        onClick = { selectedPlaylistId = pl.id },
+                        trailingIcon = if (isSelected) {
+                            {
+                                Icon(
+                                    Icons.Filled.Close,
+                                    contentDescription = "Delete Playlist",
+                                    modifier = Modifier
+                                        .size(14.dp)
+                                        .clickable {
+                                            playlists = com.example.data.remote.DownloadsPlaylistStore.deletePlaylist(context, pl.id)
+                                            selectedPlaylistId = null
+                                            android.widget.Toast.makeText(context, "Deleted playlist '${pl.name}'", android.widget.Toast.LENGTH_SHORT).show()
+                                        }
+                                )
+                            }
+                        } else null,
+                        label = { Text("${pl.name} ($plCount)", fontSize = 11.5.sp) }
+                    )
+                }
+                AssistChip(
+                    onClick = {
+                        newPlaylistName = ""
+                        showCreatePlaylistDialog = true
+                    },
+                    leadingIcon = { Icon(Icons.Filled.PlaylistAdd, contentDescription = null, modifier = Modifier.size(16.dp), tint = YouTubeRed) },
+                    label = { Text("+ New Playlist", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold) }
+                )
+            }
+        }
+
+        // 2. Full Embedded Offline Playlist Player Deck (right at the top!)
+        if (displayedVideos.isNotEmpty()) {
+            item(key = "dl_player_deck") {
+                com.example.ui.components.DownloadsPlaylistPlayerDeck(
+                    playlistVideos = displayedVideos,
+                    activeVideoId = activePlayerVideoId,
+                    onActiveVideoChange = { activePlayerVideoId = it },
+                    onOpenFullscreen = onVideoClick,
+                    playlistLabel = activePlaylistLabel
+                )
+            }
+        }
+
+        // 3. Retention & Storage Header Card
         item {
             Card(
                 shape = RoundedCornerShape(12.dp),
@@ -605,7 +683,7 @@ private fun DownloadedVideosTabContent(
             }
         }
 
-        if (videos.isEmpty()) {
+        if (displayedVideos.isEmpty()) {
             item {
                 Box(
                     modifier = Modifier
@@ -622,13 +700,17 @@ private fun DownloadedVideosTabContent(
                         )
                         Spacer(modifier = Modifier.height(12.dp))
                         Text(
-                            text = "No Offline Downloads Yet",
+                            text = if (selectedPlaylist == null) "No Offline Downloads Yet" else "No Videos in '${selectedPlaylist.name}'",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = "Tap the ⬇️ Download button on any video to save it for offline watching (e.g. on airplanes).",
+                            text = if (selectedPlaylist == null) {
+                                "Tap the ⬇️ Download button on any video to save it for offline watching (e.g. on airplanes)."
+                            } else {
+                                "Switch to 'All' and tap the + Playlist button on any downloaded video to add it here."
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = androidx.compose.ui.text.style.TextAlign.Center
@@ -638,14 +720,16 @@ private fun DownloadedVideosTabContent(
             }
         } else {
 
-            items(videos, key = { "dl_${it.youtubeId}" }) { video ->
+            items(displayedVideos, key = { "dl_${it.youtubeId}" }) { video ->
+                val isActiveTrack = video.youtubeId == activePlayerVideoId
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
-                        .clickable { onVideoClick(video) },
+                        .clickable { activePlayerVideoId = video.youtubeId },
+                    border = if (isActiveTrack) androidx.compose.foundation.BorderStroke(1.5.dp, YouTubeRed) else null,
                     colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                        containerColor = if (isActiveTrack) YouTubeRed.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
                     )
                 ) {
                     Row(
@@ -653,7 +737,7 @@ private fun DownloadedVideosTabContent(
                             .fillMaxWidth()
                             .padding(10.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Box(
                             modifier = Modifier
@@ -667,6 +751,17 @@ private fun DownloadedVideosTabContent(
                                 contentScale = androidx.compose.ui.layout.ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize()
                             )
+                            if (isActiveTrack) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomStart)
+                                        .padding(4.dp)
+                                        .background(YouTubeRed, RoundedCornerShape(4.dp))
+                                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                                ) {
+                                    Text("▶ Playing", color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
                         }
 
                         Column(modifier = Modifier.weight(1f)) {
@@ -694,7 +789,25 @@ private fun DownloadedVideosTabContent(
                             }
                         }
 
-                        IconButton(onClick = { onDeleteDownload(video) }) {
+                        IconButton(
+                            onClick = { assigningVideo = video },
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.PlaylistAdd,
+                                contentDescription = "Add to Playlist",
+                                tint = Color(0xFFB5AFC5)
+                            )
+                        }
+
+                        IconButton(
+                            onClick = {
+                                playlists = com.example.data.remote.DownloadsPlaylistStore.removeVideoFromAllPlaylists(context, video.youtubeId)
+                                if (activePlayerVideoId == video.youtubeId) activePlayerVideoId = null
+                                onDeleteDownload(video)
+                            },
+                            modifier = Modifier.size(34.dp)
+                        ) {
                             Icon(
                                 imageVector = Icons.Filled.DeleteOutline,
                                 contentDescription = "Delete Download",
@@ -705,6 +818,118 @@ private fun DownloadedVideosTabContent(
                 }
             }
         }
+    }
+
+    if (showCreatePlaylistDialog) {
+        AlertDialog(
+            onDismissRequest = { showCreatePlaylistDialog = false },
+            containerColor = Color(0xFF1A1625),
+            title = { Text("New Downloads Playlist", color = Color.White, fontWeight = FontWeight.Bold) },
+            text = {
+                OutlinedTextField(
+                    value = newPlaylistName,
+                    onValueChange = { newPlaylistName = it },
+                    label = { Text("Playlist Name") },
+                    placeholder = { Text("e.g. Favorites, Music, Car Trip") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val trimmed = newPlaylistName.trim()
+                        if (trimmed.isNotBlank()) {
+                            playlists = com.example.data.remote.DownloadsPlaylistStore.createPlaylist(context, trimmed)
+                            playlists.firstOrNull { it.name.equals(trimmed, ignoreCase = true) }?.let {
+                                selectedPlaylistId = it.id
+                            }
+                        }
+                        showCreatePlaylistDialog = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = YouTubeRed)
+                ) {
+                    Text("Create", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreatePlaylistDialog = false }) {
+                    Text("Cancel", color = Color(0xFFB5AFC5))
+                }
+            }
+        )
+    }
+
+    assigningVideo?.let { targetVideo ->
+        AlertDialog(
+            onDismissRequest = { assigningVideo = null },
+            containerColor = Color(0xFF1A1625),
+            title = {
+                Text(
+                    "Add to Playlist",
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        targetVideo.title,
+                        color = Color(0xFFB5AFC5),
+                        fontSize = 12.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    if (playlists.isEmpty()) {
+                        Text(
+                            "No playlists yet. Create one below!",
+                            color = Color(0xFF9E98B0),
+                            fontSize = 12.sp
+                        )
+                    } else {
+                        playlists.forEach { pl ->
+                            val isMember = targetVideo.youtubeId in pl.videoIds
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        playlists = com.example.data.remote.DownloadsPlaylistStore.toggleVideoInPlaylist(context, pl.id, targetVideo.youtubeId)
+                                    }
+                                    .padding(vertical = 6.dp, horizontal = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(
+                                    checked = isMember,
+                                    onCheckedChange = {
+                                        playlists = com.example.data.remote.DownloadsPlaylistStore.toggleVideoInPlaylist(context, pl.id, targetVideo.youtubeId)
+                                    }
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(pl.name, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            }
+                        }
+                    }
+                    TextButton(
+                        onClick = {
+                            assigningVideo = null
+                            newPlaylistName = ""
+                            showCreatePlaylistDialog = true
+                        }
+                    ) {
+                        Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp), tint = YouTubeRed)
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Create New Playlist", color = YouTubeRed, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { assigningVideo = null }) {
+                    Text("Done", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            }
+        )
     }
 }
 

@@ -520,7 +520,7 @@ fun MainAppContent(
                         videos.isNotEmpty() -> videos
                         liveSearchResults.isNotEmpty() -> liveSearchResults
                         else -> emptyList()
-                    }
+                    }.filter { !com.example.util.YouTubeUtils.isShortVideo(it) }
                     val current = activeVideo
                     if (current != null && base.none { it.youtubeId == current.youtubeId }) {
                         listOf(current) + base

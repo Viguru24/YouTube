@@ -191,38 +191,40 @@ internal fun rememberHomeFeedFilterResult(
                         .filter { it.youtubeId !in dislikedVideoIds }
                 } else if (selectedCategory.contains("24h", ignoreCase = true) || selectedCategory.contains("24 hours", ignoreCase = true) || selectedCategory.contains("Last 24", ignoreCase = true) || selectedCategory.equals("Today", ignoreCase = true)) {
                     val allCandidate = (baseCandidates + videos).distinctBy { it.youtubeId }
+                    val nowMs = System.currentTimeMillis()
                     val within24h = allCandidate
                         .filter {
-                            val timeLower = it.publishedTimeText.lowercase()
-                            val sec = com.example.util.YouTubeUtils.parsePublishedTimeToSeconds(it.publishedTimeText)
-                            (sec <= 86400L || timeLower.contains("min") || timeLower.contains("hour") || timeLower.contains("today") || timeLower.contains("1 day") || timeLower.contains("just now")) &&
-                            !isVideoHidden(it)
+                            val sec = com.example.util.YouTubeUtils.getEffectiveAgeSeconds(it, nowMs)
+                            sec <= 86400L && !isVideoHidden(it)
                         }
                         .distinctBy { it.youtubeId }
                     if (within24h.isNotEmpty()) within24h else allCandidate.filter { !isVideoHidden(it) }.take(25)
                 } else if (selectedCategory.contains("hour", ignoreCase = true)) {
                     val allCandidate = (baseCandidates + videos).distinctBy { it.youtubeId }
+                    val nowMs = System.currentTimeMillis()
                     val withinHour = allCandidate
                         .filter {
-                            val sec = com.example.util.YouTubeUtils.parsePublishedTimeToSeconds(it.publishedTimeText)
-                            (sec <= 3600L || it.publishedTimeText.lowercase().contains("min") || it.publishedTimeText.lowercase().contains("just now")) && !isVideoHidden(it)
+                            val sec = com.example.util.YouTubeUtils.getEffectiveAgeSeconds(it, nowMs)
+                            sec <= 3600L && !isVideoHidden(it)
                         }
                         .distinctBy { it.youtubeId }
                     if (withinHour.isNotEmpty()) withinHour else allCandidate.filter { !isVideoHidden(it) }.take(25)
                 } else if (selectedCategory.contains("week", ignoreCase = true)) {
                     val allCandidate = (baseCandidates + videos).distinctBy { it.youtubeId }
+                    val nowMs = System.currentTimeMillis()
                     val withinWeek = allCandidate
                         .filter {
-                            val sec = com.example.util.YouTubeUtils.parsePublishedTimeToSeconds(it.publishedTimeText)
+                            val sec = com.example.util.YouTubeUtils.getEffectiveAgeSeconds(it, nowMs)
                             sec <= 604800L && !isVideoHidden(it)
                         }
                         .distinctBy { it.youtubeId }
                     if (withinWeek.isNotEmpty()) withinWeek else allCandidate.filter { !isVideoHidden(it) }.take(25)
                 } else if (selectedCategory.contains("month", ignoreCase = true)) {
                     val allCandidate = (baseCandidates + videos).distinctBy { it.youtubeId }
+                    val nowMs = System.currentTimeMillis()
                     val withinMonth = allCandidate
                         .filter {
-                            val sec = com.example.util.YouTubeUtils.parsePublishedTimeToSeconds(it.publishedTimeText)
+                            val sec = com.example.util.YouTubeUtils.getEffectiveAgeSeconds(it, nowMs)
                             sec <= 2592000L && !isVideoHidden(it)
                         }
                         .distinctBy { it.youtubeId }
@@ -255,10 +257,10 @@ internal fun rememberHomeFeedFilterResult(
                         "this year", "year" -> 31536000L
                         else -> Long.MAX_VALUE
                     }
+                    val nowMs = System.currentTimeMillis()
                     rawDisplayList.filter { video ->
-                        val sec = com.example.util.YouTubeUtils.parsePublishedTimeToSeconds(video.publishedTimeText)
-                        val tLower = video.publishedTimeText.lowercase()
-                        sec <= maxSeconds || (maxSeconds == 86400L && (tLower.contains("min") || tLower.contains("hour") || tLower.contains("today") || tLower.contains("1 day") || tLower.contains("just now")))
+                        val sec = com.example.util.YouTubeUtils.getEffectiveAgeSeconds(video, nowMs)
+                        sec <= maxSeconds
                     }
                 } else {
                     rawDisplayList
@@ -287,8 +289,7 @@ internal fun rememberHomeFeedFilterResult(
                 // 3. Content Type Filter (All / Videos / Shorts / Live)
                 val typeFilteredList = when (selectedTypeFilter) {
                     "Shorts" -> durationFilteredList.filter {
-                        val sec = com.example.util.YouTubeUtils.parseFormattedTimeToSeconds(it.durationText)
-                        com.example.util.YouTubeUtils.isShortVideo(it) || sec in 1..60
+                        com.example.util.YouTubeUtils.isShortVideo(it)
                     }
                     "Videos" -> durationFilteredList.filter {
                         !com.example.util.YouTubeUtils.isShortVideo(it) &&
@@ -306,7 +307,8 @@ internal fun rememberHomeFeedFilterResult(
                 fun applyVideoSort(source: List<VideoEntity>, sortMode: String): List<VideoEntity> {
                     val canonicalSort = com.example.data.remote.YouTubeLiveSearchService.normalizeSortOption(sortMode)
                     if (canonicalSort == "Relevance") return source
-                    val pubSecMap = source.associate { it.youtubeId to com.example.util.YouTubeUtils.parsePublishedTimeToSeconds(it.publishedTimeText) }
+                    val nowMs = System.currentTimeMillis()
+                    val pubSecMap = source.associate { it.youtubeId to com.example.util.YouTubeUtils.getEffectiveAgeSeconds(it, nowMs) }
                     val viewCountMap = source.associate { it.youtubeId to com.example.util.YouTubeUtils.parseViewCount(it.viewCountText) }
                     val durationMap = source.associate { it.youtubeId to com.example.util.YouTubeUtils.parseFormattedTimeToSeconds(it.durationText) }
                     return when (canonicalSort) {

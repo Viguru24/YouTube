@@ -218,7 +218,8 @@ internal class ViewModelFeedInitDelegate(
                     it.youtubeId !in state._dislikedVideoIds.value &&
                     it.youtubeId !in watched &&
                     it.lastWatchedTimestamp == 0L &&
-                    it.lastPositionSeconds == 0
+                    it.lastPositionSeconds == 0 &&
+                    !YouTubeUtils.isShortVideo(it)
                 }.sortedWith(
                     compareByDescending<VideoEntity> { video ->
                         val ch = video.channelName.lowercase().trim()
@@ -362,7 +363,8 @@ internal class ViewModelFeedInitDelegate(
                         it.youtubeId !in watched &&
                         it.lastWatchedTimestamp == 0L &&
                         it.lastPositionSeconds == 0 &&
-                        !YouTubeUtils.isForeignLanguageContent(it.title, it.channelName)
+                        !YouTubeUtils.isForeignLanguageContent(it.title, it.channelName) &&
+                        !YouTubeUtils.isShortVideo(it)
                     }.sortedWith(compareBy { YouTubeUtils.getEffectiveAgeSeconds(it, cacheNowMs) })
                     val isHomeFeed = category == "All" || category.contains("Latest", ignoreCase = true)
                     if (!isHomeFeed || validCached.isNotEmpty()) {
@@ -390,7 +392,7 @@ internal class ViewModelFeedInitDelegate(
                                             val latestWatched = state.watchedVideoIds.value
                                             val waveNowMs = System.currentTimeMillis()
                                             val quickFiltered = wave1
-                                                .filter { !YouTubeUtils.isForeignLanguageContent(it.title, it.channelName) }
+                                                .filter { !YouTubeUtils.isForeignLanguageContent(it.title, it.channelName) && !YouTubeUtils.isShortVideo(it) }
                                                 .filter { it.youtubeId !in state._dislikedVideoIds.value && it.youtubeId !in latestWatched && it.lastWatchedTimestamp == 0L && it.lastPositionSeconds == 0 }
                                             if (quickFiltered.isNotEmpty()) {
                                                 val merged = (quickFiltered + state._categoryVideos.value)
@@ -411,7 +413,7 @@ internal class ViewModelFeedInitDelegate(
                                     val latestWatched = state.watchedVideoIds.value
                                     val discNowMs = System.currentTimeMillis()
                                     val quickDisc = disc
-                                        .filter { !YouTubeUtils.isForeignLanguageContent(it.title, it.channelName) }
+                                        .filter { !YouTubeUtils.isForeignLanguageContent(it.title, it.channelName) && !YouTubeUtils.isShortVideo(it) }
                                         .filter { it.youtubeId !in state._dislikedVideoIds.value && it.youtubeId !in latestWatched && it.lastWatchedTimestamp == 0L && it.lastPositionSeconds == 0 }
                                     if (quickDisc.isNotEmpty()) {
                                         val merged = (state._categoryVideos.value + quickDisc)
@@ -434,7 +436,7 @@ internal class ViewModelFeedInitDelegate(
                     val latestWatched = state.watchedVideoIds.value
                     val finalNowMs = System.currentTimeMillis()
                     val filtered = fetched
-                        .filter { !YouTubeUtils.isForeignLanguageContent(it.title, it.channelName) }
+                        .filter { !YouTubeUtils.isForeignLanguageContent(it.title, it.channelName) && !YouTubeUtils.isShortVideo(it) }
                         .filter { it.youtubeId !in state._dislikedVideoIds.value && it.youtubeId !in latestWatched && it.lastWatchedTimestamp == 0L && it.lastPositionSeconds == 0 }
                         .sortedWith(compareBy { YouTubeUtils.getEffectiveAgeSeconds(it, finalNowMs) })
 
