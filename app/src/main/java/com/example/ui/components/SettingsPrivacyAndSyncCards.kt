@@ -321,6 +321,113 @@ internal fun SettingsPrivacyAndSyncCards(
                     }
                 }
 
+                // 9. Reset App & Wipe All Local Data Card
+                var showResetConfirmDialog by remember { mutableStateOf(false) }
+
+                Card(
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = Color(0xFF1F1215).copy(alpha = 0.9f)
+                    ),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFFF5252).copy(alpha = 0.4f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = Color(0xFFFF5252).copy(alpha = 0.15f),
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        Icons.Filled.DeleteForever,
+                                        contentDescription = null,
+                                        tint = Color(0xFFFF5252),
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                            Column {
+                                Text(
+                                    text = "Reset App & Wipe All Data",
+                                    style = MaterialTheme.typography.titleSmall.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White
+                                    )
+                                )
+                                Text(
+                                    text = "Clears all subscriptions, history, favorites, settings, and sync credentials.",
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        color = Color(0xFFD0A9AF),
+                                        fontSize = 11.sp
+                                    )
+                                )
+                            }
+                        }
+
+                        Button(
+                            onClick = { showResetConfirmDialog = true },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD32F2F)),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth().height(40.dp)
+                        ) {
+                            Icon(Icons.Filled.DeleteForever, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Reset Everything & Start Fresh", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+
+                if (showResetConfirmDialog) {
+                    AlertDialog(
+                        onDismissRequest = { showResetConfirmDialog = false },
+                        containerColor = Color(0xFF1A1625),
+                        title = {
+                            Text("Reset App Completely?", color = Color.White, fontWeight = FontWeight.Bold)
+                        },
+                        text = {
+                            Text(
+                                "This will permanently wipe all subscriptions, watch history, favorites, Watch Later items, and sync settings on this device and close the app so it starts fresh.",
+                                color = Color(0xFFD4CFE0),
+                                fontSize = 13.sp
+                            )
+                        },
+                        confirmButton = {
+                            Button(
+                                onClick = {
+                                    showResetConfirmDialog = false
+                                    try {
+                                        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+                                        am.clearApplicationUserData()
+                                    } catch (_: Exception) {
+                                        val prefsNames = listOf("creator_prefs", "algo_prefs", "topic_prefs", "vixz_vps_sync", "vixz_player_prefs")
+                                        prefsNames.forEach { name ->
+                                            context.getSharedPreferences(name, Context.MODE_PRIVATE).edit().clear().commit()
+                                        }
+                                        context.deleteDatabase("youtube_player_db")
+                                        try { context.cacheDir.deleteRecursively() } catch (_: Exception) {}
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD32F2F))
+                            ) {
+                                Text("Wipe All Data", fontWeight = FontWeight.Bold)
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { showResetConfirmDialog = false }) {
+                                Text("Cancel", color = Color(0xFFB5AFC5))
+                            }
+                        }
+                    )
+                }
+
                 Spacer(modifier = Modifier.height(14.dp))
 
 }

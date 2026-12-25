@@ -29,13 +29,13 @@ android {
     applicationId = "com.aistudio.youtubeplayer.vixz"
     minSdk = 24
     targetSdk = 36
-    versionCode = 64
+    versionCode = 65
     versionName = "2.2.4"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-    val defaultUrl = if (vpsDefaultUrl.isNotBlank() && !vpsDefaultUrl.contains("49.12.79.244")) vpsDefaultUrl else "https://api.cosmowhisper.com/vixz"
-    val defaultKey = if (vpsDefaultKey.isNotBlank()) vpsDefaultKey else "vixz-cloud-sync-7f4a2b9c"
+    val defaultUrl = if (vpsDefaultUrl.isNotBlank() && !vpsDefaultUrl.contains("49.12.79.244")) vpsDefaultUrl else ""
+    val defaultKey = if (vpsDefaultKey.isNotBlank()) vpsDefaultKey else ""
     buildConfigField("String", "VPS_DEFAULT_URL", "\"$defaultUrl\"")
     buildConfigField("String", "VPS_DEFAULT_KEY", "\"$defaultKey\"")
   }

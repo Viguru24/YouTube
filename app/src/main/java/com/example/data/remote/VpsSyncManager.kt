@@ -32,9 +32,9 @@ object VpsSyncManager {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val saved = prefs.getString(KEY_SERVER_URL, "")?.trim().orEmpty()
         if (saved.isBlank() || saved.contains("49.12.79.244")) {
-            return "https://api.cosmowhisper.com/vixz"
+            return ""
         }
-        return saved
+        return saved.trimEnd('/')
     }
 
     fun setServerUrl(context: Context, url: String) {
@@ -44,8 +44,7 @@ object VpsSyncManager {
 
     fun getApiKey(context: Context): String {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val saved = prefs.getString(KEY_API_KEY, "")?.trim().orEmpty()
-        return if (saved.isNotBlank()) saved else "vixz-cloud-sync-7f4a2b9c"
+        return prefs.getString(KEY_API_KEY, "")?.trim().orEmpty()
     }
 
     fun setApiKey(context: Context, key: String) {
@@ -55,7 +54,7 @@ object VpsSyncManager {
 
     fun isSyncEnabled(context: Context): Boolean {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        return prefs.getBoolean(KEY_SYNC_ENABLED, true)
+        return prefs.getBoolean(KEY_SYNC_ENABLED, false)
     }
 
     fun setSyncEnabled(context: Context, enabled: Boolean) {

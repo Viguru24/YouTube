@@ -169,16 +169,6 @@ internal class ViewModelAlgorithmDelegate(
             }
         }
 
-        if (ordered.isEmpty()) {
-            val assetDefaults = loadDefaultSubscriptionsFromAssets()
-            assetDefaults.forEach { ch ->
-                val trimmed = ch.trim()
-                if (trimmed.isNotBlank() && !ordered.any { it.equals(trimmed, ignoreCase = true) }) {
-                    ordered.add(trimmed)
-                }
-            }
-        }
-
         com.example.data.model.UserProfileData.clearAllSubscribedChannels()
         ordered.forEach { com.example.data.model.UserProfileData.addSubscribedChannel(it) }
         saveSubscribedCreators(ordered)
