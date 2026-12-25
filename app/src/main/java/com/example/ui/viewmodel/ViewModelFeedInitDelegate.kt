@@ -95,20 +95,51 @@ internal class ViewModelFeedInitDelegate(
             android.util.Log.w("YouTubeViewModel", "repairGenericChannelNamesInDb error: ${e.message}")
         }
     }
-    fun replenishFeedBufferAsync() {
+    @Volatile private var lastLiveFeedRefreshMs: Long = 0L
+
+    fun replenishFeedBufferAsync(forceRefresh: Boolean = false) {
         state.scope.launch(kotlinx.coroutines.Dispatchers.IO) {
             try {
+                lastLiveFeedRefreshMs = System.currentTimeMillis()
                 val profileBatch = com.example.data.remote.YouTubeLiveSearchService.fetchSubscribedProfileFeed(
                     subscribedChannels = state._subscribedCreators.value,
                     batchIndex = 0,
                     batchSize = 30,
-                    forceRefresh = false
+                    forceRefresh = forceRefresh,
+                    onBatchUpdate = { waveVideos ->
+                        val disliked = state._dislikedVideoIds.value
+                        val watched = state.watchedVideoIds.value
+                        val nowMs = System.currentTimeMillis()
+                        val freshWave = waveVideos
+                            .filter { !YouTubeUtils.isForeignLanguageContent(it.title, it.channelName) }
+                            .filter { !algo.isChannelBlockedInMemory(it.channelName) }
+                            .filter { it.youtubeId !in disliked && it.youtubeId !in watched && it.lastWatchedTimestamp == 0L && it.lastPositionSeconds == 0 }
+                            .distinctBy { it.youtubeId }
+                        if (freshWave.isNotEmpty()) {
+                            state._categoryVideos.value = (freshWave + state._categoryVideos.value)
+                                .filter { it.youtubeId !in watched && it.youtubeId !in disliked }
+                                .distinctBy { it.youtubeId }
+                                .sortedBy { YouTubeUtils.getEffectiveAgeSeconds(it, nowMs) }
+                                .take(200)
+                            state.scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                try {
+                                    state.repository.saveVideos(freshWave)
+                                } catch (e: Exception) {
+                                    android.util.Log.w("YouTubeViewModel", "Wave save error: ${e.message}")
+                                }
+                            }
+                        }
+                    }
                 )
-                val discoveryBatch = com.example.data.remote.YouTubeLiveSearchService.fetchIntelligentDiscoveryVideos(state._subscribedCreators.value)
+                val discoveryBatch = com.example.data.remote.YouTubeLiveSearchService.fetchIntelligentDiscoveryVideos(
+                    state._subscribedCreators.value,
+                    forceRefresh = forceRefresh
+                )
                 val combined = (profileBatch + discoveryBatch)
 
                 val disliked = state._dislikedVideoIds.value
                 val watched = state.watchedVideoIds.value
+                val nowMs = System.currentTimeMillis()
                 val fresh = combined
                     .filter { !YouTubeUtils.isForeignLanguageContent(it.title, it.channelName) }
                     .filter { !algo.isChannelBlockedInMemory(it.channelName) }
@@ -117,15 +148,14 @@ internal class ViewModelFeedInitDelegate(
 
                 if (fresh.isNotEmpty()) {
                     val latestWatched = state.watchedVideoIds.value
-                    val currentIds = state._categoryVideos.value.map { it.youtubeId }.toSet()
-                    val newUnique = fresh.filter { it.youtubeId !in currentIds && it.youtubeId !in latestWatched }
-                    if (newUnique.isNotEmpty()) {
-                        state._categoryVideos.value = (state._categoryVideos.value + newUnique)
-                            .filter { it.youtubeId !in latestWatched }
-                            .distinctBy { it.youtubeId }
-                            .take(150)
-                        state.repository.saveVideos(newUnique)
-                    }
+                    // Put fresh videos FIRST so updated timestamps/metadata replace stale cached copies
+                    // and new uploads never get truncated off the end by .take(200).
+                    state._categoryVideos.value = (fresh + state._categoryVideos.value)
+                        .filter { it.youtubeId !in latestWatched && it.youtubeId !in disliked }
+                        .distinctBy { it.youtubeId }
+                        .sortedBy { YouTubeUtils.getEffectiveAgeSeconds(it, nowMs) }
+                        .take(200)
+                    state.repository.saveVideos(fresh)
                 }
             } catch (e: Exception) {
                 android.util.Log.e("YouTubeViewModel", "Buffer replenishment error: ${e.message}")
@@ -182,6 +212,7 @@ internal class ViewModelFeedInitDelegate(
                 }
 
                 val watched = state.watchedVideoIds.value
+                val nowMs = System.currentTimeMillis()
                 val valid = keepVideos.filter {
                     it.youtubeId !in state._dislikedVideoIds.value &&
                     it.youtubeId !in watched &&
@@ -191,7 +222,7 @@ internal class ViewModelFeedInitDelegate(
                     compareByDescending<VideoEntity> { video ->
                         val ch = video.channelName.lowercase().trim()
                         hasSubscriptions && subscribedSet.any { sub -> ch.contains(sub) || sub.contains(ch) }
-                    }.thenBy { YouTubeUtils.parsePublishedTimeToSeconds(it.publishedTimeText) }
+                    }.thenBy { YouTubeUtils.getEffectiveAgeSeconds(it, nowMs) }
                 ).take(150)
                 if (valid.isNotEmpty()) {
                     state._categoryVideos.value = valid
@@ -210,16 +241,20 @@ internal class ViewModelFeedInitDelegate(
                 }
             }
             onCheckExpiredDownloads()
+            // Always fetch fresh videos right after instant 0ms cache paint so the feed never stays stale for days
+            replenishFeedBufferAsync(forceRefresh = true)
         }
 
-        // 2. Continuous background updater: keeps the feed buffer refreshed with subscribed creator content
+        // 2. Continuous background updater: refreshes feed when buffer is low OR cache is older than 10 minutes
         state.scope.launch(kotlinx.coroutines.Dispatchers.IO) {
             while (coroutineContext.isActive) {
                 try {
-                    if ((state.selectedCategory.value == "All" || state.selectedCategory.value.contains("Latest", ignoreCase = true)) && state.searchQuery.value.isBlank() && state.selectedSubscribedChannel.value.isBlank()) {
-                        if (state._categoryVideos.value.size < state.MIN_BUFFER_THRESHOLD) {
-                            replenishFeedBufferAsync()
-                        }
+                    val isHomeFeed = (state.selectedCategory.value == "All" || state.selectedCategory.value.contains("Latest", ignoreCase = true)) &&
+                        state.searchQuery.value.isBlank() &&
+                        state.selectedSubscribedChannel.value.isBlank()
+                    val isStale = (System.currentTimeMillis() - lastLiveFeedRefreshMs) >= 10 * 60_000L
+                    if (isHomeFeed && (state._categoryVideos.value.size < state.MIN_BUFFER_THRESHOLD || isStale)) {
+                        replenishFeedBufferAsync(forceRefresh = isStale)
                     }
                 } catch (e: Exception) { }
                 kotlinx.coroutines.delay(60_000L) // check every 60s in background

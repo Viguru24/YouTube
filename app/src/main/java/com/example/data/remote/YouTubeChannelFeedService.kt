@@ -224,8 +224,8 @@ internal object YouTubeChannelFeedService {
         }
 
         val results = java.util.Collections.synchronizedList(mutableListOf<VideoEntity>())
-        // Keep concurrency modest (4) so parsing multiple 2–4 MB YouTube HTML pages never triggers GC thrashing
-        val channelSemaphore = Semaphore(4)
+        // Balanced concurrency (6) keeps wave fetches fast across all subscriptions without GC thrashing
+        val channelSemaphore = Semaphore(6)
 
         // Fast-path: Check per-channel cache first without network call
         val uncachedChannels = mutableListOf<String>()
@@ -251,21 +251,22 @@ internal object YouTubeChannelFeedService {
             return@withContext cachedConsolidated
         }
 
-        // Bounded waves keep startup & pull-to-refresh fast (~1–3s) with zero GC stalls,
-        // while scrolling (batchIndex > 0) continues paging through all remaining uncached subscriptions.
-        val firstWave: List<String>
-        val remainingWave: List<String>
-        if (batchIndex <= 0) {
-            firstWave = uncachedChannels.take(10)
-            remainingWave = if (uncachedChannels.size > 10) {
-                uncachedChannels.drop(10).take(10)
-            } else {
-                emptyList()
-            }
+        fun consolidateResults(): List<VideoEntity> =
+            synchronized(results) { results.toList() }
+                .filter { !YouTubeUtils.isForeignLanguageContent(it.title, it.channelName) }
+                .distinctBy { it.youtubeId }
+                .sortedWith(
+                    compareBy<VideoEntity> { com.example.util.YouTubeUtils.parsePublishedTimeToSeconds(it.publishedTimeText) }
+                        .thenByDescending { it.addedTimestamp }
+                )
+
+        // When batchIndex <= 0, fetch ALL uncached subscribed channels in progressive parallel waves
+        // so the UI fills in fast while guaranteeing no channel is locked out.
+        val waves: List<List<String>> = if (batchIndex <= 0) {
+            uncachedChannels.chunked(20)
         } else {
-            val waveSize = batchSize.coerceIn(10, 16)
-            firstWave = uncachedChannels.take(waveSize)
-            remainingWave = emptyList()
+            val waveSize = batchSize.coerceIn(10, 20)
+            listOf(uncachedChannels.take(waveSize))
         }
 
         suspend fun fetchWave(wave: List<String>) {
@@ -273,7 +274,7 @@ internal object YouTubeChannelFeedService {
                 async {
                     channelSemaphore.withPermit {
                         try {
-                            val fetched = kotlinx.coroutines.withTimeoutOrNull(3000L) {
+                            val fetched = kotlinx.coroutines.withTimeoutOrNull(6000L) {
                                 fetchChannelLatestVideos(channel, forceRefresh = forceRefresh)
                             } ?: emptyList()
                             results.addAll(fetched.take(15))
@@ -286,33 +287,21 @@ internal object YouTubeChannelFeedService {
             waveJobs.awaitAll()
         }
 
-        fetchWave(firstWave)
-
-        if (onBatchUpdate != null && results.isNotEmpty() && remainingWave.isNotEmpty()) {
-            val wave1Consolidated = synchronized(results) { results.toList() }
-                .filter { !YouTubeUtils.isForeignLanguageContent(it.title, it.channelName) }
-                .distinctBy { it.youtubeId }
-                .sortedWith(
-                    compareBy<VideoEntity> { com.example.util.YouTubeUtils.parsePublishedTimeToSeconds(it.publishedTimeText) }
-                        .thenByDescending { it.addedTimestamp }
-                )
-            if (wave1Consolidated.isNotEmpty()) {
-                onBatchUpdate(wave1Consolidated)
+        for ((index, wave) in waves.withIndex()) {
+            fetchWave(wave)
+            if (onBatchUpdate != null && results.isNotEmpty() && index < waves.lastIndex) {
+                val waveConsolidated = consolidateResults()
+                if (waveConsolidated.isNotEmpty()) {
+                    onBatchUpdate(waveConsolidated)
+                }
             }
         }
 
-        if (remainingWave.isNotEmpty()) {
-            fetchWave(remainingWave)
+        val finalResults = consolidateResults()
+        // Only cache the consolidated result once ALL uncached channels have been processed
+        if (batchIndex <= 0) {
+            YouTubeSearchClient.putCache(cacheKey, finalResults)
         }
-
-        val finalResults = synchronized(results) { results.toList() }
-            .filter { !YouTubeUtils.isForeignLanguageContent(it.title, it.channelName) }
-            .distinctBy { it.youtubeId }
-            .sortedWith(
-                compareBy<VideoEntity> { com.example.util.YouTubeUtils.parsePublishedTimeToSeconds(it.publishedTimeText) }
-                    .thenByDescending { it.addedTimestamp }
-            )
-        YouTubeSearchClient.putCache(cacheKey, finalResults)
         return@withContext finalResults
     }
 
